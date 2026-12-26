@@ -4,7 +4,7 @@ Vortex-City is a standalone Windows x64 compatibility layer and desktop launcher
 
 **This repository and its packages contain no game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the title. Vortex-City is independent of the title's developer and publisher. Replacement HLSL shaders are maintained in `shaders/replace/`; see `shaders/replace/README.md` in the source tree.
 
-Official repository and releases: **[PabloPVP/Vortex-City](https://github.com/PabloPVP/Vortex-City)**.
+Official repository and releases: **[VortexCity12/Vortex-City](https://github.com/VortexCity12/Vortex-City)**.
 
 ## Highlights
 

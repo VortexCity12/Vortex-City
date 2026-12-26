@@ -22,7 +22,7 @@ use tauri::{State, async_runtime};
 // Upstream's form, kept as the shape Vortex-City's own tracker link will follow.
 #[allow(dead_code)]
 pub(crate) const ISSUE_URL: &str = concat!(
-    "https://github.com/PabloPVP/Vortex-City/issues/new?template=bug_report.yml",
+    "https://github.com/VortexCity12/Vortex-City/issues/new?template=bug_report.yml",
     "&title=The%20game%20closed%20unexpectedly",
     "&what=The%20game%20closed%20unexpectedly.%20See%20diagnostics%20below.",
     "&logs=Review%20and%20paste%20the%20copied%20diagnostics%20here."

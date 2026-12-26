@@ -42,7 +42,7 @@ Unicode True
 !endif
 
 !define APP_NAME "Vortex-City"
-!define PUBLISHER "PabloPVP"
+!define PUBLISHER "VortexCity12"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 !define PARTIAL_MARKER ".vortex-city-install.partial"

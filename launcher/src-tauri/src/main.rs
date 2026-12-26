@@ -772,12 +772,12 @@ async fn install_update(
 /// opens nothing, so none of them can lead to another project's pages.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://github.com/PabloPVP/Vortex-City/releases"),
-    ("report-issue", "https://github.com/PabloPVP/Vortex-City/issues"),
+    ("releases", "https://github.com/VortexCity12/Vortex-City/releases"),
+    ("report-issue", "https://github.com/VortexCity12/Vortex-City/issues"),
     ("orion-website", ""),
     ("orion-community", ""),
     ("orion-support", ""),
-    ("orion-repository", "https://github.com/PabloPVP/Vortex-City"),
+    ("orion-repository", "https://github.com/VortexCity12/Vortex-City"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("virage", "https://github.com/VIrage-bench/VIrage"),
