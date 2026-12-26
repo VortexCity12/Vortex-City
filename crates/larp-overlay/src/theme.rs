@@ -104,7 +104,7 @@ impl Theme {
         ok: Rgb::hex(0x4ade80),
         // Vortex-City warns in warm golden amber.
         warn: Rgb::hex(0xffc44d),
-        on_warn: Rgb::hex(0x1a1000),
+        on_warn: Rgb::hex(0x1a1200),
         danger: Rgb::hex(0xff6b7a),
     };
 
@@ -386,13 +386,13 @@ mod tests {
     #[test]
     fn mouse_accents_follow_the_last_preset_and_valid_overrides() {
         for (spec, expected) in [
-            ("ember", 0xa855f7),
+            ("ember", 0xffaa1d),
             ("vice", 0xff4d8d),
             ("ocean", 0x18e0d0),
             ("leonida", 0xff9442),
             ("preset = INK ; Accent = #12aBcD ; fg=#abc123", 0x12abcd),
             ("accent=123456", 0x123456),
-            ("vice;accent=#00aacc;ember", 0xa855f7),
+            ("vice;accent=#00aacc;ember", 0xffaa1d),
             ("ocean;accent=#bad;unknown", 0x18e0d0),
             ("vice;accent=#00aacc;accent=#aa4488;accent=oops", 0xaa4488),
         ] {

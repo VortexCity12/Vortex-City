@@ -726,9 +726,9 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
     if !legacy.is_empty() {
         return Err(format!(
             "Incompatible lighting-tile shaders: pre-v0.9.0 shaders use an 8-bit tile layout. \
-             This v0.9.0+ orion.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal \
-             shadow striping and broken lighting. Restore orion.exe and shader-replace/ together \
-             from the same complete Orion release. Folder {}. Affected files: {}",
+             This v0.9.0+ vortex-city.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal \
+             shadow striping and broken lighting. Restore vortex-city.exe and shader-replace/ together \
+             from the same complete Vortex-City release. Folder {}. Affected files: {}",
             dir.display(), legacy.join(", ")
         ));
     }
@@ -2015,7 +2015,7 @@ mod tests {
         for bundled in [true, false] {
             let error = super::read(&dir, bundled).err().expect("legacy pack accepted");
             assert!(error.contains(&dir.display().to_string()));
-            assert!(error.contains("8-bit") && error.contains("9-bit") && error.contains("orion.exe"));
+            assert!(error.contains("8-bit") && error.contains("9-bit") && error.contains("vortex-city.exe"));
             assert!(error.contains("b8f3f7979d6bbc50.compute.dxil"));
             assert!(error.contains(super::SHADOW_OD_PATH));
             assert_eq!(error.matches(".compute.dxil").count(), 17, "{error}");

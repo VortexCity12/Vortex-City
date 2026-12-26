@@ -1,6 +1,6 @@
 // Vortex-City shell art and home view. The artwork lives in src/assets.
 import { startOrionPlanet } from './orion-planet'
-import iconUrl from './assets/orion-icon.png'
+import iconUrl from './assets/vortex-city-icon.png'
 
 export function orionScene(): string {
   return `<div class="orion-scene" aria-hidden="true">

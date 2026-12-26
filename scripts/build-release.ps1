@@ -447,7 +447,7 @@ if ($SkipBuild) {
     # Keep the builder's own folders out of the programs: panic messages carry
     # source paths, and Cargo's folder is under the user's profile by default.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $remap = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$repo=orion")
+    $remap = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$repo=vortex-city")
     $flags += $remap
     # Encoded, because Cargo splits RUSTFLAGS on whitespace, even inside quotes.
     $runtimeEnv = @{
@@ -764,7 +764,7 @@ try {
 
     $setup = $null
     if ($makensis) {
-        $nsi = Join-Path $PSScriptRoot 'orion-setup.nsi'
+        $nsi = Join-Path $PSScriptRoot 'vortex-city-setup.nsi'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
         $setup = Join-Path $stage $setupName
         # Derive the uninstaller from the ZIP allowlist. User scripts and

@@ -463,7 +463,7 @@ fn owner(name: &str) -> &'static str {
     let name = name.trim_start_matches('*');
     if name.starts_with("title") {
         "title"
-    } else if ["larp", "orion", "dstorage"].iter().any(|own| name.starts_with(own)) {
+    } else if ["larp", "vortex-city", "orion", "dstorage"].iter().any(|own| name.starts_with(own)) {
         "layer"
     } else {
         "other"
@@ -1048,9 +1048,9 @@ mod os {
     pub(super) fn start_lister() {
         let after_us = super::super::hitch_threshold_us();
         if after_us != 0 {
-            let _ = std::thread::Builder::new().name("orion long-frame watcher".into()).spawn(move || watch(after_us));
+            let _ = std::thread::Builder::new().name("vortex-city long-frame watcher".into()).spawn(move || watch(after_us));
         }
-        let _ = std::thread::Builder::new().name("orion thread lister".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("vortex-city thread lister".into()).spawn(|| {
             // A snapshot walks every thread of the system: it runs only
             // when a processor has nothing else to do.
             // SAFETY: the pseudo-handle is this thread's.
@@ -1391,7 +1391,7 @@ mod tests {
             row("larp-list-0#11", 0.4, 0.),
             row("larp-list-7#12", 0.35, 0.),
             row("dstorage 4#13", 0.1, 0.),
-            row("orion thread lister#14", 0.001, 0.),
+            row("vortex-city thread lister#14", 0.001, 0.),
             row("VicePatch.dll+0x43990#15", 0.33, 0.),
         ];
         let (owners, layer) = by_owner(&rows);

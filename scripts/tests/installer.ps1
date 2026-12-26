@@ -2,7 +2,7 @@
 .SYNOPSIS
 Installs, updates, damages and removes ORION with the real installer script, and checks each result.
 .DESCRIPTION
-Builds two small installers (an older and a newer version) from scripts\orion-setup.nsi with a
+Builds two small installers (an older and a newer version) from scripts\vortex-city-setup.nsi with a
 stand-in payload, so the installer's own behaviour is tested in seconds. With -Setup it also runs
 the clean install and removal against a real Vortex-City-Setup.exe.
 
@@ -26,7 +26,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$nsi = Join-Path $repo 'scripts\orion-setup.nsi'
+$nsi = Join-Path $repo 'scripts\vortex-city-setup.nsi'
 $icon = Join-Path $repo 'launcher\src-tauri\icons\icon.ico'
 $makensis = @(
     $env:MAKENSIS,

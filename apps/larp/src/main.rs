@@ -379,7 +379,7 @@ fn main() -> Result<()> {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         build = std::hint::black_box(BUILD_ID),
-        "orion build"
+        "vortex-city build"
     );
     if let Some(low_memory) = low_memory {
         low_memory.log("at the start");
