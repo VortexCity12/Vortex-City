@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 - Vortex-City launcher redesign
+
+- **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `SHADER_PACK_SHA256` unchanged).
+- **Twilight Skyline & Vortex backdrop:** Replaced the outer-space planet shader with a procedural 3-layer city skyline, swirling royal-purple & amber-gold atmospheric vortex, shoreline highway light trails, and animated bay water reflections (still pauses automatically while the game runs or the window is hidden).
+- **Panoramic splash & floating-capsule shell:** Replaced the left sidebar and sharp polygonal chamfers with a rounded frosted-glass top navigation capsule (`Home`, `Settings`, `Saves`, `Mods`, `System`, repository/support icons, exit) and an asymmetric bottom launch dock anchored around the primary `Play` action.
+- **Interactive Home Hero Dashboard:** Displays GPU/VRAM readiness, active graphics summary, primary `Play` / `Prepare & play` / `Palette Studio` actions, and three live status cards (`Shaders`, `Runtimes`, `Health`). Kept quick navigation exclusively in the top bar.
+- **Unlocked Theme & Palette Studio:** Theme selection and Palette Studio are now visible and editable in **Settings → Launcher** for the default Vortex-City theme.
+
 ## 1.2.0 - Task-graph join-wake, render ring wait, startup/exposure guards & standby-RAM prefetcher
 
 - **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `SHADER_PACK_SHA256` unchanged). All 12 new runtime switches are registered as `RUNTIME_ONLY` in the pipeline manifest.

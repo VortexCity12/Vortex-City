@@ -11,6 +11,7 @@ import { refreshDisplays } from './displays'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { setLanguage, t } from './i18n'
 import { initOrionHome, navIcons, orionMark, orionScene } from './orion-scene'
+import { renderHomeShell, updateHomeDashboard } from './vortex-home'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { resetPlaytime } from './pages/settings-launcher-rows'
@@ -230,6 +231,7 @@ function updateChrome(): void {
   if (consoleDot) consoleDot.hidden = !state.process?.active
 
   updateActionbar()
+  updateHomeDashboard()
   updateFactsBar()
   const titleEl = el('topbar-title')
   const metaEl = el('topbar-meta')
@@ -1090,6 +1092,7 @@ function mountShell(): void {
         <div class="grow" data-tauri-drag-region></div>
       </header>
       <div id="section-tabs" class="tabs" hidden></div>
+      ${renderHomeShell()}
       <main class="canvas" id="canvas">
         <div class="canvas-inner">
           <div class="notice error" id="core-mismatch" role="alert" hidden></div>

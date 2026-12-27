@@ -1,4 +1,4 @@
-// Vortex-City shell art and home view. The artwork lives in src/assets.
+// Vortex-City skyline backdrop and Home view state controller.
 import { startOrionPlanet } from './orion-planet'
 import iconUrl from './assets/vortex-city-icon.png'
 
@@ -6,10 +6,6 @@ export function orionScene(): string {
   return `<div class="orion-scene" aria-hidden="true">
   <canvas class="orion-planet" id="orion-planet"></canvas>
   <div class="orion-scene-veil"></div>
-  <div class="orion-home">
-    <div class="orion-home-word">${'VORTEX-CITY'.split('').map((c, i) => `<span style="--i:${i}">${c}</span>`).join('')}</div>
-    <div class="orion-home-sub"><i></i><span>Game Launcher</span><i></i></div>
-  </div>
 </div>`
 }
 
@@ -35,13 +31,22 @@ export const navIcons: Record<string, string> = {
 let home: boolean | undefined
 let listening = false
 
+export function isOrionHome(): boolean {
+  return !!home
+}
+
 function applyHome(): void {
   const frame = document.getElementById('app-frame')
   frame?.classList.toggle('is-home', !!home)
   frame?.querySelector('.nv-home')?.setAttribute('aria-pressed', String(!!home))
+  const dash = document.getElementById('vc-home')
+  if (dash) {
+    dash.hidden = !home
+    dash.setAttribute('aria-hidden', String(!home))
+  }
 }
 
-/** Home shows the artwork alone. Opening any page leaves it. */
+/** Home shows the live Vortex-City Hero Dashboard. Opening any tab leaves it. */
 export function initOrionHome(startHome: boolean): void {
   home ??= startHome
   applyHome()
@@ -67,8 +72,14 @@ export function initOrionHome(startHome: boolean): void {
     const target = event.target instanceof Element ? event.target : null
     if (!target) return
     if (target.closest('.nv-home')) home = true
-    else if (target.closest('[data-tab], [data-sub], [data-action="rail-status"], .launch-notices button, .notice button')) home = false
+    else if (target.closest('[data-tab], [data-sub], [data-action="rail-status"], [data-jump-settings], .launch-notices button, .notice button')) home = false
     else return
     applyHome()
+  }, true)
+  document.addEventListener('keydown', event => {
+    if (event.ctrlKey && !event.altKey && !event.metaKey && /^[1-4]$/.test(event.key)) {
+      home = false
+      applyHome()
+    }
   }, true)
 }
