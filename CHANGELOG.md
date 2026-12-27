@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 - Task-graph join-wake, render ring wait, startup/exposure guards & standby-RAM prefetcher
+
+- **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `SHADER_PACK_SHA256` unchanged). All 12 new runtime switches are registered as `RUNTIME_ONLY` in the pipeline manifest.
+- **Task-graph & descriptor join-wake (`LARP_JOIN_WAKE`):** On the title's main thread, entering an incomplete task-graph join (`TaskGraph_WaitAndReset`) or descriptor wait (`LARP_JOINWAKE_5DF640`) wakes idle job workers for queued work instead of waiting for Windows to schedule them. Defaults on (`1`); set `LARP_JOIN_WAKE=0` to disable, `LARP_JOIN_WAKE=report` to measure only, `LARP_JOIN_WAKE_LEAN=1` to skip stats, or `LARP_MAIN_PRIO=0|1|2` to control main-thread priority elevation.
+- **Render-phase ring wait (`LARP_PHASE_QUEUE_WAIT`) & optional lighting-first (`LARP_LIGHTING_FIRST`):** Pushes onto a full 128-entry parallel render-phase ring now flush held worker wakeups and wait for room instead of dropping the job and tripping the watchdog (`LARP_PHASE_QUEUE_WAIT=0` restores stock drop behavior). Optional `LARP_LIGHTING_FIRST=1` (off by default) swaps lighting to the ring head when spare command-buffer tokens allow.
+- **Ring pool 1 startup crash guard (`LARP_CBUF_GUARD`):** Skips early loading-screen constant uploads from ring pool 1 until pool 1 is initialized across all GPU vendors (NVIDIA, AMD, Intel), avoiding the `+0x31f50` trap (`LARP_CBUF_GUARD=0` disables).
+- **In-game phone auto-exposure fix (`LARP_PHONE_EXPOSURE`):** Preserves the exposure reset counter across the phone's timecycle modifier set/clear across all GPU vendors so auto-exposure eases smoothly while keeping the blur and all other camera-cut resets intact (`LARP_PHONE_EXPOSURE=0` disables).
+- **Standby-RAM DirectStorage prefetcher (`LARP_DSTORAGE_PREFETCH_MB`):** Opt-in background prefetcher (off by default; e.g. `6144` on 32 GB systems) that records (`LARP_DSTORAGE_PREFETCH_RECORD=1`) and warms Windows' standby file cache at lowest CPU/I/O priority, pausing whenever DirectStorage reads are queued and stopping below `LARP_DSTORAGE_PREFETCH_MIN_FREE_MB` (default `4096` MB). Accepts both `larp-prefetch 2` and legacy `bogdy-prefetch 2` lists.
+
 ## 1.1.0 - Streaming, DirectStorage & audio SIMD optimizations
 
 - **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `SHADER_PACK_SHA256` unchanged).

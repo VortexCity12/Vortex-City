@@ -379,6 +379,9 @@ mod on {
             spread(interval.status)
         );
         store::report();
+        if let Some(line) = super::prefetch::line() {
+            tracing::info!("{line}");
+        }
     }
 
     #[test]

@@ -362,6 +362,8 @@ pub fn run(
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
+    // Must run after `subrender::recording_threads` (which verifies stock bytes at 0x43C_3B46).
+    crate::phase_queue::install(&hash, image.base());
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
@@ -375,6 +377,14 @@ pub fn run(
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
+    let image_size = image.info().size_of_image as usize;
+    // SAFETY: image is mapped for this hash and no title threads run yet.
+    // Placed before `reflex` so `joinwake` verifies stock pool/wake bytes untouched.
+    unsafe {
+        larp_hle::joinwake::install(&hash, image.base(), image_size);
+        larp_hle::cbufguard::install(&hash, image.base(), image_size);
+        larp_hle::phone_exposure::install(&hash, image.base(), image_size);
+    }
     larp_hle::mouselook::install_for(&hash, image.base());
     larp_hle::mapmark::install_for(&hash, image.base());
     larp_hle::vehicle::install_for(&hash, image.base());

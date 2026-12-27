@@ -1482,6 +1482,7 @@ extern "system" fn present(
         static WORLD: AtomicBool = AtomicBool::new(false);
         crate::startup::phase_at(&PRESENTED, "first present");
         if world {
+            crate::WORLD_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
             crate::startup::phase_at(&WORLD, "world drawn");
         }
     }

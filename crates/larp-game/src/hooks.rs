@@ -1357,6 +1357,44 @@ pub struct Hooks {
     /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
     pub population: Option<Population>,
+    /// The title's ring of parallel render-phase jobs (`apps/larp`
+    /// `phase_queue.rs`: a full ring waits for room, optional lighting first).
+    pub phase_jobs: Option<PhaseJobs>,
+}
+
+/// The title's ring of 128 parallel render-phase jobs that the recording
+/// threads take from, and where it pushes onto it. Offsets from
+/// `Jarvis-69/vodka-rdna2-21x9` (`Edynu`, `5ef57496` and `cf1d4470`,
+/// `GPL-3.0-or-later`) via `VIctory Bogdy` (`GPL-3.0`), same image (BLAKE3).
+#[derive(Debug, Clone, Copy)]
+pub struct PhaseJobs {
+    /// The title's functions that acquire and release the ring's lock.
+    pub lock_fn: usize,
+    pub unlock_fn: usize,
+    /// The ring of 128 job pointers (null ends a thread's turn), last taken
+    /// index, queued count, and last pushed index.
+    pub ring: usize,
+    pub taken: usize,
+    pub queued: usize,
+    pub pushed: usize,
+    /// Offset in a job's slot of its phase number (u32).
+    pub id: usize,
+    /// Spare command-buffer chunk tokens (i32) used by `lighting_first`.
+    pub spare_chunks: usize,
+    /// Push sites after taking the lock: `mov eax, [queued]; cmp eax, 80h; jz <full>` (17 bytes).
+    pub full_checks: &'static [QueueFullCheck],
+}
+
+/// One of [`PhaseJobs::full_checks`].
+#[derive(Debug, Clone, Copy)]
+pub struct QueueFullCheck {
+    pub rva: usize,
+    /// The 17 bytes at `rva`.
+    pub old: &'static [u8],
+    /// Register holding the lock address: `rdi` when true, else `rbx`.
+    pub lock_in_rdi: bool,
+    /// Whether `r14` holds the job slot being pushed; else the entry is null.
+    pub slot_in_r14: bool,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2297,6 +2335,39 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[4],
         },
     }),
+    phase_jobs: Some(PhaseJobs {
+        lock_fn: 0x4E9_B640,
+        unlock_fn: 0x4E9_B630,
+        ring: 0x9C3_BA30,
+        taken: 0x9C3_BE4C,
+        queued: 0x9C3_BE50,
+        pushed: 0x9C3_BE48,
+        id: 8,
+        spare_chunks: 0x9C3_D7EC,
+        full_checks: &[
+            // `frame_run_render_phases`, a barrier's nulls (one a thread).
+            QueueFullCheck {
+                rva: 0x43C_3B46,
+                old: &[0x8B, 0x05, 0x04, 0x83, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xAE, 0x00, 0x00, 0x00],
+                lock_in_rdi: false,
+                slot_in_r14: false,
+            },
+            // `frame_run_render_phases`, a parallel phase's job.
+            QueueFullCheck {
+                rva: 0x43C_3C7C,
+                old: &[0x8B, 0x05, 0xCE, 0x81, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xA5, 0x03, 0x00, 0x00],
+                lock_in_rdi: false,
+                slot_in_r14: true,
+            },
+            // The recording threads' shutdown, a null a thread.
+            QueueFullCheck {
+                rva: 0x43C_3155,
+                old: &[0x8B, 0x05, 0xF5, 0x8C, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xE3, 0x00, 0x00, 0x00],
+                lock_in_rdi: true,
+                slot_in_r14: false,
+            },
+        ],
+    }),
 }];
 
 /// The title's first-person view, which no control of its reaches
@@ -2640,5 +2711,18 @@ mod tests {
         assert_eq!(r.watermark, r.capacity + 0x12);
         assert_eq!(r.head_a, r.capacity + 0x14);
         assert_eq!(r.head_b, r.capacity + 0x16);
+    }
+
+    #[test]
+    fn phase_jobs_full_checks_reference_queued_count() {
+        let j = retail().phase_jobs.expect("retail phase_jobs");
+        assert_eq!(j.full_checks.len(), 3);
+        for site in j.full_checks {
+            assert_eq!(site.old.len(), 17);
+            assert_eq!(&site.old[..2], &[0x8B, 0x05]);
+            assert_eq!(&site.old[6..11], &[0x3D, 0x80, 0x00, 0x00, 0x00]);
+            let disp = i32::from_le_bytes(site.old[2..6].try_into().unwrap()) as isize;
+            assert_eq!((site.rva + 6).wrapping_add_signed(disp), j.queued);
+        }
     }
 }

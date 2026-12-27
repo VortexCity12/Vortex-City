@@ -2173,7 +2173,7 @@ mod tests {
             Instance {
                 base: Object::new("dstorage file", &FILE_VTABLE),
                 refs: std::sync::atomic::AtomicU32::new(1),
-                state: File::new(handle, Some(id)),
+                state: File::new("".into(), handle, Some(id)),
             }
         };
         let first = open();

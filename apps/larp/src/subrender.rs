@@ -3759,6 +3759,12 @@ fn lpt_flush_deferred_wakes() {
     }
 }
 
+/// Flushes any held or deferred worker wakeups before waiting on a full phase ring.
+pub(crate) fn flush_held_wakes() {
+    lpt_flush_pending_wakes();
+    lpt_flush_deferred_wakes();
+}
+
 /// Wakes the wave's workers. As the title's wave was hooked so far, that is
 /// here, inside the queue mutex the sentinel loop has just taken for its
 /// first sentinel: every worker wakes into that mutex, and the render

@@ -38,6 +38,7 @@ use windows_sys::Win32::System::Threading::{
 
 mod inflate_cache;
 mod notice;
+mod prefetch;
 mod scratch;
 pub mod score;
 mod shield;
@@ -165,7 +166,10 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, id));
+    let file = Instance::create(
+        Object::new("dstorage file", &FILE_VTABLE),
+        File::new(name.into_boxed_str(), file, id),
+    );
     put(out, file)
 }
 
@@ -300,6 +304,7 @@ thread_local! {
 
 struct File {
     generation: u64,
+    name: Box<str>,
     file: std::fs::File,
     // FILE_SHARE_READ excludes writers for this open. Keep the length off
     // the workers' hot path along with the store's file identity.
@@ -317,10 +322,11 @@ struct File {
 }
 
 impl File {
-    fn new(file: std::fs::File, id: Option<store::FileId>) -> Self {
+    fn new(name: Box<str>, file: std::fs::File, id: Option<store::FileId>) -> Self {
         static NEXT_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             generation: NEXT_OPEN.fetch_add(1, Ordering::Relaxed),
+            name,
             length: file.metadata().ok().map(|m| m.len()),
             file,
             slots: OnceLock::new(),
@@ -954,11 +960,11 @@ impl Scheduler {
 /// Keeps file-backed BCPack and large plain zlib results in the cache
 /// directory across runs ([`store`]).
 pub fn use_cache(dir: std::path::PathBuf) {
+    prefetch::start(dir.clone());
     store::open(dir);
 }
 
 /// Requests waiting for a worker and running, over every queue.
-#[cfg(feature = "diagnostics")]
 fn depth_now() -> (usize, usize) {
     let Some(scheduler) = scheduler() else {
         return (0, 0);
@@ -2428,6 +2434,9 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     // SAFETY: a file object we created; the title keeps it open.
     let entry = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let result = read_exact_at(entry.reader(), out, request.offset);
+    if result.is_ok() && prefetch::active() {
+        prefetch::on_read(&entry.name, request.offset, out.len() as u64);
+    }
     if score::enabled() {
         score::read(result.as_ref().map_or_else(|&(done, _)| done, |()| out.len()));
     }
@@ -4309,7 +4318,10 @@ mod queue_tests {
 
             let handle = std::fs::File::open(&fixture.0).unwrap();
             let id = store::FileId::of(&fixture.0.to_string_lossy(), &handle).unwrap();
-            let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(handle, Some(id)));
+            let file = Instance::create(
+                Object::new("dstorage file", &FILE_VTABLE),
+                File::new(fixture.0.to_string_lossy().into(), handle, Some(id)),
+            );
             let mut out = [0xa5u8; 8];
             let request = QueuedRequest::new(Request {
                 source: file.cast_const(),
@@ -4346,7 +4358,7 @@ mod queue_tests {
         let path =
             std::env::temp_dir().join(format!("larp-dstorage-pool-{}.bin", std::process::id()));
         std::fs::write(&path, b"hello").unwrap();
-        let file = File::new(std::fs::File::open(&path).unwrap(), None);
+        let file = File::new("".into(), std::fs::File::open(&path).unwrap(), None);
         std::thread::scope(|scope| {
             let worker = |slot| {
                 READER_SLOT.set((slot, 2));
@@ -4369,7 +4381,7 @@ mod queue_tests {
 
         let path = std::env::temp_dir().join(format!("larp-dstorage-mip-{}.bin", std::process::id()));
         std::fs::write(&path, b"hello").unwrap();
-        let mut state = File::new(std::fs::File::open(&path).unwrap(), None);
+        let mut state = File::new("".into(), std::fs::File::open(&path).unwrap(), None);
         // Simulate a short read after a successful range check.
         state.length = Some(8);
         let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
@@ -4418,7 +4430,7 @@ mod queue_tests {
     fn a_short_file_read_cannot_publish_an_earlier_requests_bytes() {
         let path = std::env::temp_dir().join(format!("larp-dstorage-short-{}.bin", std::process::id()));
         std::fs::write(&path, b"hello").unwrap();
-        let mut state = File::new(std::fs::File::open(&path).unwrap(), None);
+        let mut state = File::new("".into(), std::fs::File::open(&path).unwrap(), None);
         // Simulate an unexpected short read after the original range check.
         state.length = Some(8);
         let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
@@ -4563,7 +4575,10 @@ mod queue_tests {
         assert_eq!(basename(name), "TEST.RPF");
         let id = store::FileId::of(name, &handle).unwrap();
         assert_eq!(id.basename(), Some("test.rpf"));
-        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(handle, Some(id)));
+        let file = Instance::create(
+            Object::new("dstorage file", &FILE_VTABLE),
+            File::new(name.into(), handle, Some(id)),
+        );
         let request = Request {
             source: file.cast_const(),
             offset: 2,
@@ -4583,7 +4598,7 @@ mod queue_tests {
     fn a_past_eof_file_read_fails_without_allocating_source_size() {
         let path = std::env::temp_dir().join(format!("larp-dstorage-eof-{}.bin", std::process::id()));
         std::fs::write(&path, b"hello").unwrap();
-        let state = File::new(std::fs::File::open(&path).unwrap(), None);
+        let state = File::new("".into(), std::fs::File::open(&path).unwrap(), None);
         let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
         let mut out = [0xa5u8; 4];
         let request = Request {

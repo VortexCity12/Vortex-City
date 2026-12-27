@@ -471,6 +471,22 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_TURN_LIMIT",
     // Recovery from faults in the title's scripts (`larp-loader`).
     "LARP_SCRIPT_GUARD",
+    // Main-thread task-graph & descriptor join-wake (`larp-hle` `joinwake`).
+    "LARP_JOIN_WAKE",
+    "LARP_JOIN_WAKE_LEAN",
+    "LARP_JOIN_WAKE_MS",
+    "LARP_JOINWAKE_5DF640",
+    "LARP_MAIN_PRIO",
+    // Render-phase 128-entry ring full-queue wait and optional lighting-first (`apps/larp` `phase_queue`).
+    "LARP_PHASE_QUEUE_WAIT",
+    "LARP_LIGHTING_FIRST",
+    // Guest-CPU startup & script fixes (`larp-hle` `cbufguard`, `phone_exposure`).
+    "LARP_CBUF_GUARD",
+    "LARP_PHONE_EXPOSURE",
+    // Standby-RAM DirectStorage file cache prefetcher (`larp-hle` `dstorage::prefetch`).
+    "LARP_DSTORAGE_PREFETCH_MB",
+    "LARP_DSTORAGE_PREFETCH_RECORD",
+    "LARP_DSTORAGE_PREFETCH_MIN_FREE_MB",
     // Window placement only. Resolution and HDR still count separately.
     "LARP_DISPLAY",
     "LARP_WINDOW_MEMORY",
@@ -2286,5 +2302,25 @@ mod tests {
             assert!(!adopt_asked(Some(OsStr::new(off))), "{off:?}");
         }
         assert!(!affects_blobs(OsStr::new("LARP_WARM_ADOPT")));
+    }
+
+    #[test]
+    fn v120_runtime_switches_never_invalidate_prepared_manifests() {
+        for var in [
+            "LARP_JOIN_WAKE",
+            "LARP_JOIN_WAKE_LEAN",
+            "LARP_JOIN_WAKE_MS",
+            "LARP_JOINWAKE_5DF640",
+            "LARP_MAIN_PRIO",
+            "LARP_PHASE_QUEUE_WAIT",
+            "LARP_LIGHTING_FIRST",
+            "LARP_CBUF_GUARD",
+            "LARP_PHONE_EXPOSURE",
+            "LARP_DSTORAGE_PREFETCH_MB",
+            "LARP_DSTORAGE_PREFETCH_RECORD",
+            "LARP_DSTORAGE_PREFETCH_MIN_FREE_MB",
+        ] {
+            assert!(!affects_blobs(OsStr::new(var)), "{var} must be RUNTIME_ONLY");
+        }
     }
 }

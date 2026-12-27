@@ -12,12 +12,15 @@
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
 pub mod beer;
+pub mod cbufguard;
 pub mod firstperson;
 mod host;
+pub mod joinwake;
 pub mod mapmark;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;
+pub mod phone_exposure;
 pub mod population;
 mod registry;
 pub mod rainrange;
