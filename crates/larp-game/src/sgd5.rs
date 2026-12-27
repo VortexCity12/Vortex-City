@@ -11,6 +11,15 @@ pub const MAGIC: &[u8; 4] = b"SGD5";
 const MARKER: [u8; 4] = 0x000D_DCE7_u32.to_le_bytes();
 /// Containers are at most a few MiB; refuse to allocate for absurd sizes.
 const MAX_UNPACKED: usize = 64 << 20;
+/// Single-shot whole-buffer inflate cap for small containers and plausible
+/// compression ratios. Prevents false-positive markers from pre-allocating
+/// megabytes before `zlib_rs` rejects them.
+const DIRECT_CAP: usize = 64 << 10;
+
+thread_local! {
+    static DEFLATE: std::cell::RefCell<Option<larp_deflate::Decompressor>> =
+        std::cell::RefCell::new(larp_deflate::Decompressor::new());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record<'a> {
@@ -29,7 +38,39 @@ pub struct Record<'a> {
 impl Record<'_> {
     /// The container, or `None` if the stream is corrupt.
     pub fn unpack(&self) -> Option<Vec<u8>> {
+        if self.can_unpack_direct()
+            && let Some(result) = DEFLATE.with_borrow_mut(|slot| {
+                slot.as_mut().map(|d| self.unpack_fast(d))
+            })
+        {
+            return result;
+        }
         self.unpack_with(&mut zlib_rs::Inflate::new(false, 15))
+    }
+
+    #[inline]
+    fn can_unpack_direct(&self) -> bool {
+        self.unpacked_size <= self.packed.len().saturating_mul(16).max(DIRECT_CAP)
+    }
+
+    fn unpack_fast(&self, decompressor: &mut larp_deflate::Decompressor) -> Option<Vec<u8>> {
+        if self.unpacked_size == 0 {
+            return (decompressor.deflate_uninit(self.packed, &mut []) == Ok(0)).then(Vec::new);
+        }
+        let mut out = Vec::with_capacity(self.unpacked_size);
+        let written = decompressor
+            .deflate_uninit(
+                self.packed,
+                &mut out.spare_capacity_mut()[..self.unpacked_size],
+            )
+            .ok()?;
+        if written != self.unpacked_size {
+            return None;
+        }
+        // SAFETY: libdeflate verified the stream and initialized exactly
+        // `self.unpacked_size` bytes.
+        unsafe { out.set_len(written) };
+        Some(out)
     }
 
     fn unpack_with(&self, state: &mut zlib_rs::Inflate) -> Option<Vec<u8>> {
@@ -99,8 +140,14 @@ pub fn records(file: &[u8]) -> impl Iterator<Item = Record<'_>> {
 /// Decode the complete records in a scan window in order, skipping corrupt
 /// streams. Reuse the decoder allocation, never the previous dictionary.
 pub fn unpacked(file: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    let mut fast = larp_deflate::Decompressor::new();
     let mut decoder = None;
     records(file).filter_map(move |record| {
+        if record.can_unpack_direct()
+            && let Some(decompressor) = fast.as_mut()
+        {
+            return record.unpack_fast(decompressor);
+        }
         let state = decoder.get_or_insert_with(|| zlib_rs::Inflate::new(false, 15));
         let bytes = record.unpack_with(state);
         state.reset(false);
@@ -191,5 +238,27 @@ mod tests {
         // Growing by one byte beyond 8 KiB used to charge the queue 16 KiB.
         assert!(decoded[0].capacity() < 16 * 1024);
         assert!(records(&file).filter_map(|r| r.unpack()).eq(expected));
+    }
+
+    #[test]
+    fn direct_and_fallback_paths_match_on_large_high_ratio_streams() {
+        let payload = vec![b'Z'; 128 * 1024];
+        let mut packed = vec![0u8; zlib_rs::compress_bound(payload.len())];
+        let mut cfg = zlib_rs::DeflateConfig::new(6);
+        cfg.window_bits = -15;
+        let (compressed, rc) = zlib_rs::compress_slice(&mut packed, &payload, cfg);
+        assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+        assert!(compressed.len() * 16 < payload.len());
+
+        let mut file = MAGIC.to_vec();
+        append(&mut file, payload.len() as u32, compressed);
+        let rec = records(&file).next().unwrap();
+        assert!(!rec.can_unpack_direct());
+        let fallback = rec.unpack().unwrap();
+        let mut d = larp_deflate::Decompressor::new().unwrap();
+        let direct = rec.unpack_fast(&mut d).unwrap();
+        assert_eq!(fallback, payload);
+        assert_eq!(direct, payload);
+        assert_eq!(unpacked(&file).collect::<Vec<_>>(), vec![payload]);
     }
 }

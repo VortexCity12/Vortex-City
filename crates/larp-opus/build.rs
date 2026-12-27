@@ -48,6 +48,8 @@ fn main() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("third-party").join("opus-1.5.2")
     });
     println!("cargo:rerun-if-env-changed=LARP_OPUS_SRC");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=CC_x86_64_pc_windows_msvc");
     println!("cargo:rerun-if-changed=src/silk_fir_avx2.h");
     println!("cargo:rerun-if-changed={}", root.display());
     if !root.join("include").join("opus.h").exists() {
@@ -81,13 +83,19 @@ fn main() {
     // Prefer clang-cl for the native Windows release decoder when installed.
     // Keep cc's explicit CC / CC_PREFER_CLANG_CL_OVER_MSVC choices and the
     // normal cl.exe fallback. Never change the compiler for cross builds.
-    let prefer_clang = release
+    let explicit_cc = std::env::var_os("CC").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("CC_x86_64_pc_windows_msvc").is_some_and(|v| !v.is_empty());
+    let native_win_release = release
         && std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc")
         && std::env::var("HOST") == std::env::var("TARGET")
+        && !explicit_cc;
+    let prefer_clang = native_win_release
         && std::process::Command::new("clang-cl.exe")
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success());
+    let llvm_fallback = PathBuf::from(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+    let use_llvm_fallback = native_win_release && !prefer_clang && llvm_fallback.is_file();
     if release && x86 && msvc {
         add_decoder_dispatch(&mut common, &mut avx2);
     }
@@ -95,7 +103,11 @@ fn main() {
         add_audio_dispatch(&root, &mut common, &mut avx2);
     }
     let setup = |b: &mut cc::Build| {
-        b.prefer_clang_cl_over_msvc(prefer_clang);
+        if use_llvm_fallback {
+            b.compiler(&llvm_fallback);
+        } else {
+            b.prefer_clang_cl_over_msvc(prefer_clang);
+        }
         b.include(root.join("include"))
             .include(&root)
             .include(root.join("celt"))

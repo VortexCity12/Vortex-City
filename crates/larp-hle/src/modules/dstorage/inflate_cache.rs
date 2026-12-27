@@ -4,6 +4,7 @@
 use super::{HRESULT, MEMORY_SOURCE, Request, Scratch, SourceBytes, ZLIB};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
@@ -22,17 +23,73 @@ enum Source {
     Memory([u8; 32]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
     source: Source,
     size: u32,
 }
 
+impl Hash for Key {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self.source {
+            Source::File { generation, offset, bytes } => {
+                state.write_u64(generation);
+                state.write_u64(offset);
+                state.write_u64((u64::from(bytes) << 32) | u64::from(self.size));
+            }
+            Source::Memory(digest) => {
+                let a = u64::from_le_bytes(digest[..8].try_into().unwrap());
+                let b = u64::from_le_bytes(digest[8..16].try_into().unwrap());
+                state.write_u64(a);
+                state.write_u64(b ^ 1);
+                state.write_u64(u64::from(self.size) | (1u64 << 63));
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct FastKeyHasher(u64);
+
+impl Hasher for FastKeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
+            self.write_u64(u64::from_le_bytes(*chunk));
+            bytes = rest;
+        }
+        if !bytes.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in bytes.iter().enumerate() {
+                tail |= u64::from(b) << (i * 8);
+            }
+            self.write_u64(tail ^ (bytes.len() as u64) << 56);
+        }
+    }
+}
+
+type ShardMap = HashMap<Key, (Arc<Vec<u8>>, bool), BuildHasherDefault<FastKeyHasher>>;
+
 #[derive(Default)]
 struct Shard {
     used: usize,
     order: VecDeque<Key>,
-    data: HashMap<Key, (Arc<Vec<u8>>, bool)>,
+    data: ShardMap,
 }
 
 impl Shard {
