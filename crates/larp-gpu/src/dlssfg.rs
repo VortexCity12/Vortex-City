@@ -2133,6 +2133,11 @@ pub(crate) fn present(
     if !caught_up {
         p.reap();
     }
+    let hudless = if crate::vendor::policy().fsr_hudless {
+        crate::hudless::presented(&shown.texture)
+    } else {
+        None
+    };
     if GAVE_UP[Generator::Fsr.index()].get().is_some() {
         return false;
     }
@@ -2258,6 +2263,7 @@ pub(crate) fn present(
                     depth: &inputs.copies.depth,
                     vectors: &inputs.copies.vectors,
                     picture: &pictures.kept,
+                    hudless: hudless.as_ref(),
                     output: &pictures.generated[0],
                     size,
                     format,
@@ -2285,7 +2291,8 @@ pub(crate) fn present(
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    let hudless_lease = hudless.as_ref().and_then(crate::hudless::hold);
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_lease)));
     // NR can release its output on the very next present. Its own fence
     // covers evaluation, while this list has a later, independent fence.
     if shown.rest().is_some() {

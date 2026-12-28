@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.0 - AMD Radeon performance suite & verified GitHub self-updater
+
+- **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `25904` programs, `SHADER_PACK_SHA256` unchanged). All 11 new switches are registered in `RUNTIME_ONLY`.
+- **AMD Radeon-only D3D12 & memory optimizations (NVIDIA RTX & Intel Arc defaults untouched):**
+  - **Direct `FedHeap` `GPU_UPLOAD` writes (`LARP_HEAP_DIRECT`):** Enabled by default on native Radeon adapters; safely falls back to the copy queue when Resizable BAR / Smart Access Memory (`GPUUploadHeapSupported`) is unavailable.
+  - **Submit-ahead worker (`LARP_SUBMIT_AHEAD`):** Enabled by default on native Radeon adapters using a dedicated 8 MiB-stack worker (`amdxc64.dll`) to offload `ExecuteCommandLists`.
+  - **512 MiB alias-heap splitting (`LARP_ALIAS_HEAP_MAX_MB`):** Keeps 4 MiB alignment while reducing large heap fragmentation on Radeon (credited to Zalthor / `vodka-rdna` PR #441 & `VIctory Bogdy`).
+  - **Background heap precreation (`LARP_AMD_PREMAKE_HEAPS`):** Precreates card and upload heaps on a low-priority worker on >= 12 GB native Radeon adapters while staying within VRAM targets.
+  - **Hot-tier mipmap retention (`LARP_AMD_TEX_KEEP_HOT`):** Protects frequently reused textures using a 4,096-entry ghost FIFO ring to curb re-streaming stalls.
+  - **Parallel heap buffer-view helpers (`LARP_AMD_HEAP_PASS_HELPERS`, `LARP_AMD_HEAP_PASS_MIN`):** Builds dirty buffer-view slot mirrors in parallel when a pass exceeds the threshold (auto `(threads / 2).clamp(1, 4)` on native Radeon).
+- **AMD FSR & Radeon Anti-Lag 2:**
+  - **HUD-less FSR Frame Generation capture (`LARP_AMD_FSR_HUDLESS`, `LARP_AMD_FSR_HUDLESS_TRIM`):** Captures pre-interface frames into a trimmable 2..=6 ring with `Arc<()>` lifetime leases and dimension guards to avoid HUD ghosting and `DXGI_ERROR_INVALID_CALL`.
+  - **FSR 4 HDR auto-exposure guard (`LARP_AMD_FSR_AUTOEXPOSURE`):** Guards `AUTO_EXPOSURE` based on FSR generation and vendor policy.
+  - **Opt-in Radeon Anti-Lag 2 (`LARP_AMD_ANTILAG2=1`, `LARP_AMD_ANTILAG2_MAX_FPS`, `LARP_AMD_ANTILAG2_WITH_FG`):** Off by default; automatically pauses while frame generation runs. Interface definitions follow the MIT-licensed AMD Anti-Lag 2.0 SDK (`ffx_antilag2_dx12.h`).
+- **Verified in-app GitHub self-updater & rollback:** Enabled **Check for updates** and **Other versions** (`v1.0.0+`) on Windows against `VortexCity12/Vortex-City` GitHub Releases with strict single-hop GitHub Asset CDN allowlisting, `SHA256SUMS.txt` verification, paired `ORION-BUILD-ID` validation, and a clickable version badge on the Home hero card. *(Builds prior to `v1.4.0` require a one-time manual update to `v1.4.0`.)*
+
 ## 1.3.0 - Vortex-City launcher redesign
 
 - **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `SHADER_PACK_SHA256` unchanged).

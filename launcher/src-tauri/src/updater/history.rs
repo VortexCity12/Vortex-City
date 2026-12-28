@@ -2,8 +2,8 @@
 use super::*;
 use serde::de::DeserializeOwned;
 
-// v0.4.15 introduced the shared launcher/core build stamp.
-const FIRST_PAIRED_BUILD: &str = "0.4.15";
+// v1.0.0 is the first Vortex-City paired launcher/core release.
+const FIRST_PAIRED_BUILD: &str = "1.0.0";
 
 pub(super) fn stable(tag: &str) -> Option<SemVer> {
     let version = parse_semver(tag)?;
@@ -11,7 +11,7 @@ pub(super) fn stable(tag: &str) -> Option<SemVer> {
 }
 
 fn rollback_version(tag: &str) -> Result<SemVer> {
-    let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
+    let version = stable(tag).context("Choose a stable release tag such as v1.0.0")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
@@ -33,8 +33,11 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 
 fn fetch<T: DeserializeOwned>(suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
-    let request = client.get(format!("{RELEASE_API}{suffix}")).header("Accept", "application/json");
-    let name = RELEASE_HOST;
+    let request = client
+        .get(format!("{RELEASE_API}{suffix}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let name = RELEASE_SOURCE;
     let response = request
         .send()
         .with_context(|| format!("Checking {name} for releases"))?;
@@ -43,6 +46,7 @@ fn fetch<T: DeserializeOwned>(suffix: &str) -> Result<T> {
         "{name} returned HTTP {}",
         response.status()
     );
+    ensure!(is_api_url(response.url()), "Unexpected release API host");
     serde_json::from_str(&response_text(response, 8 * 1024 * 1024)?)
         .with_context(|| format!("Parsing {name} release metadata"))
 }
@@ -57,7 +61,7 @@ fn info(release: ReleaseMetadata, requested: Option<&str>) -> Result<UpdateInfo>
         ensure!(
             tag == expected,
             "Requested {expected}, but {} returned {tag}",
-            RELEASE_HOST
+            RELEASE_SOURCE
         );
     }
     let page = RELEASE_PAGE;
@@ -101,7 +105,7 @@ fn info(release: ReleaseMetadata, requested: Option<&str>) -> Result<UpdateInfo>
         asset_url: Some(zip.browser_download_url.clone()),
         asset_size: Some(zip.size),
         checksums_url: Some(sums.browser_download_url.clone()),
-        source: RELEASE_HOST.to_owned(),
+        source: RELEASE_SOURCE.to_owned(),
     })
 }
 
@@ -134,7 +138,7 @@ fn eligible(releases: Vec<ReleaseMetadata>) -> Vec<UpdateInfo> {
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
-    Ok(eligible(fetch("?limit=100")?))
+    Ok(eligible(fetch("?per_page=100")?))
 }
 
 // The checksum authenticates the ZIP against the release metadata. Check the
@@ -221,27 +225,27 @@ mod tests {
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
         for tag in [
-            "0.5.0",
-            "v0.5",
-            "v00.5.0",
-            "V0.5.0",
-            "v0.5.0 ",
-            "v0.5.0/../",
-            "v0.5.0+local",
-            "v0.5.1-beta",
-            "v0.4.14",
+            "1.0.0",
+            "v1.0",
+            "v01.0.0",
+            "V1.0.0",
+            "v1.0.0 ",
+            "v1.0.0/../",
+            "v1.0.0+local",
+            "v1.0.1-beta",
+            "v0.9.9",
             "v999.0.0",
             &format!("v{CURRENT_VERSION}"),
         ] {
             assert!(rollback_version(tag).is_err(), "{tag}");
         }
-        assert!(rollback_version("v0.4.15").is_ok());
+        assert!(rollback_version("v1.0.0").is_ok());
     }
 
     #[test]
     fn history_excludes_incomplete_drafts_and_duplicates_and_sorts_numerically() {
         let mut input: Vec<_> = [
-            "v0.4.15", "v0.5.0", "v0.4.15", "v0.4.10", "v0.5.1", "v0.5.2", "v0.5.3", "v0.5.4",
+            "v1.0.0", "v1.2.0", "v1.0.0", "v0.9.0", "v1.2.1", "v1.2.2", "v1.2.3", "v1.2.4",
         ]
         .map(|tag| fixture(tag))
         .into();
@@ -254,15 +258,15 @@ mod tests {
                 .into_iter()
                 .map(|i| i.latest_version)
                 .collect::<Vec<_>>(),
-            ["0.5.0", "0.4.15"]
+            ["1.2.0", "1.0.0"]
         );
     }
 
     #[test]
     fn mirror_must_match_requested_tag_and_all_urls() {
-        let tag = "v0.5.0";
+        let tag = "v1.1.0";
         assert!(info(fixture(tag), Some(tag)).is_ok());
-        assert!(info(fixture(tag), Some("v0.5.1")).is_err());
+        assert!(info(fixture(tag), Some("v1.2.0")).is_err());
         let mut bad = fixture(tag);
         bad.assets[1].browser_download_url = format!("https://git.vodka.build/skuza/vodka/releases/download/{tag}/{CHECKSUMS_NAME}");
         assert!(info(bad, Some(tag)).is_err());
@@ -278,13 +282,14 @@ mod tests {
         for c in "VS_VERSION_INFO\0\0".encode_utf16() {
             exe.extend(c.to_le_bytes());
         }
-        for word in [0xfeef04bdu32, 0x10000, 5, 0, 5, 0] {
+        let ver = (1u32 << 16) | 1;
+        for word in [0xfeef04bdu32, 0x10000, ver, 0, ver, 0] {
             exe.extend(word.to_le_bytes());
         }
-        verify_pair("v0.5.0", core, &exe).unwrap();
-        assert!(verify_pair("v0.5.1", core, &exe).is_err());
+        verify_pair("v1.1.0", core, &exe).unwrap();
+        assert!(verify_pair("v1.2.0", core, &exe).is_err());
         exe[20] = b'f';
-        assert!(verify_pair("v0.5.0", core, &exe).is_err());
+        assert!(verify_pair("v1.1.0", core, &exe).is_err());
         assert!(build_stamp(b"MZ...ORION-BUILD-ID:dev;").is_err());
     }
 
@@ -292,25 +297,29 @@ mod tests {
     fn missing_or_null_title_and_notes_use_the_release_tag() {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
-                "tag_name":"v0.5.0", "draft":false, "prerelease":false,
-                "html_url":"https://git.gtahub.st/skuza/vodka/releases/tag/v0.5.0"
+                "tag_name":"v1.1.0", "draft":false, "prerelease":false,
+                "html_url":"https://github.com/VortexCity12/Vortex-City/releases/tag/v1.1.0"
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;
                 json["body"] = serde_json::Value::Null;
             }
             let mut release: ReleaseMetadata = serde_json::from_value(json).unwrap();
-            release.assets = fixture("v0.5.0").assets;
+            release.assets = fixture("v1.1.0").assets;
             let result = info(release, None).unwrap();
-            assert_eq!(result.release_name, "v0.5.0");
+            assert_eq!(result.release_name, "v1.1.0");
             assert_eq!(result.notes, "");
         }
     }
 
     #[test]
-    #[ignore = "Live read-only request to GTA Hub"]
-    fn gtahub_history_and_exact_tags_are_usable() {
+    #[ignore = "Live read-only request to GitHub"]
+    fn github_history_and_exact_tags_are_usable() {
         let history = previous_releases().unwrap();
+        println!(
+            "github history: {:?}",
+            history.iter().map(|i| &i.latest_version).collect::<Vec<_>>()
+        );
         let first = history.first().expect("no eligible versions");
         let tag = format!("v{}", first.latest_version);
         let exact = release(Some(&tag)).unwrap();

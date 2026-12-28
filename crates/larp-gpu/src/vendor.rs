@@ -178,6 +178,15 @@ pub(crate) enum SamplerPriming {
     WinePipelines,
 }
 
+pub(crate) const HEAP_PASS_HELPERS_AUTO: usize = usize::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FsrAutoExposure {
+    Keep,
+    StripOnFsr4Hdr,
+    StripAlways,
+}
+
 pub(crate) struct HostPolicy {
     pub translator: TranslatorPolicy,
     pub translation_supported: bool,
@@ -226,6 +235,24 @@ pub(crate) struct HostPolicy {
     pub rr_preset_f_driver_check: bool,
     // Snapshot for reporting. The translator owns this switch and its override.
     pub bvh_fences: bool,
+    /// Native Radeon ReBAR/SAM direct CPU-mapped `GPU_UPLOAD` fed heap (`LARP_HEAP_DIRECT`).
+    pub direct_fed_heap: bool,
+    /// Native Radeon off-thread queue submission (`LARP_SUBMIT_AHEAD`).
+    pub submit_ahead: bool,
+    /// Max bytes for a single placed alias-pool heap (`LARP_ALIAS_HEAP_MAX_MB`; 512 MiB on Radeon).
+    pub alias_heap_max_bytes: u64,
+    /// Empty card & upload heaps to pre-create on >=12 GB native Radeon (`LARP_AMD_PREMAKE_HEAPS`).
+    pub premake_card_heaps: usize,
+    /// Two-tier hot/cold kept-mip LRU eviction on Radeon (`LARP_AMD_TEX_KEEP_HOT`).
+    pub tex_keep_hot: bool,
+    /// Parallel helper threads for the heap buffer-view pass (`LARP_AMD_HEAP_PASS_HELPERS`).
+    pub heap_pass_helpers: usize,
+    /// HUD-less UI capture ring for FSR frame generation on Radeon (`LARP_AMD_FSR_HUDLESS`).
+    pub fsr_hudless: bool,
+    /// Auto-exposure handling for FSR upscaler contexts (`LARP_AMD_FSR_AUTOEXPOSURE`).
+    pub fsr_auto_exposure: FsrAutoExposure,
+    /// Eligible for native Radeon Anti-Lag 2 via `amdxc64.dll` (`LARP_AMD_ANTILAG2`).
+    pub radeon_antilag2_eligible: bool,
 }
 
 impl HostPolicy {
@@ -338,6 +365,27 @@ impl HostPolicy {
             },
             rr_preset_f_driver_check: native_nvidia,
             bvh_fences: amd,
+            direct_fed_heap: direct_fed_heap_for(amd && !wine, setting("LARP_HEAP_DIRECT").as_deref()),
+            submit_ahead: submit_ahead_for(amd && !wine, setting("LARP_SUBMIT_AHEAD").as_deref()),
+            alias_heap_max_bytes: alias_heap_max_for(amd, setting("LARP_ALIAS_HEAP_MAX_MB").as_deref()),
+            premake_card_heaps: if amd && !wine {
+                premake_heaps_for(setting("LARP_AMD_PREMAKE_HEAPS").as_deref())
+            } else {
+                0
+            },
+            tex_keep_hot: amd && tex_keep_hot_for(setting("LARP_AMD_TEX_KEEP_HOT").as_deref()),
+            heap_pass_helpers: if amd && !wine {
+                heap_pass_helpers_for(setting("LARP_AMD_HEAP_PASS_HELPERS").as_deref())
+            } else {
+                0
+            },
+            fsr_hudless: amd && fsr_hudless_for(setting("LARP_AMD_FSR_HUDLESS").as_deref()),
+            fsr_auto_exposure: if amd {
+                fsr_auto_exposure_for(setting("LARP_AMD_FSR_AUTOEXPOSURE").as_deref())
+            } else {
+                FsrAutoExposure::Keep
+            },
+            radeon_antilag2_eligible: amd && !wine,
         }
     }
 
@@ -398,6 +446,13 @@ impl HostPolicy {
             (self.order_rt_position_copies, "order-position-copies"),
             (self.stage_post_build_in_vram, "stage-post-build-in-vram"),
             (self.bvh_fences, "bvh-fences"),
+            (self.direct_fed_heap, "direct-fed-heap"),
+            (self.submit_ahead, "submit-ahead"),
+            (self.alias_heap_max_bytes == (512 << 20), "alias-512m"),
+            (self.premake_card_heaps > 0, "premake-heaps"),
+            (self.tex_keep_hot, "tex-keep-hot"),
+            (self.heap_pass_helpers > 0, "heap-pass-helpers"),
+            (self.fsr_hudless, "fsr-hudless"),
             (emit::heap_first_lane_enabled(), "heap-first-lane"),
             (emit::coherent_views_enabled(), "coherent-views"),
             (emit::no_live_quads(), "no-live-quads"),
@@ -649,6 +704,71 @@ fn drop_unbuilt_for(amd: bool, asked: Option<&str>) -> bool {
         Some("1" | "on" | "true") => true,
         Some("0" | "off" | "false") => false,
         _ => amd,
+    }
+}
+
+fn direct_fed_heap_for(default_on: bool, asked: Option<&str>) -> bool {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes" | "auto") => true,
+        _ => default_on,
+    }
+}
+
+fn submit_ahead_for(default_on: bool, asked: Option<&str>) -> bool {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes") => true,
+        _ => default_on,
+    }
+}
+
+fn alias_heap_max_for(amd: bool, asked: Option<&str>) -> u64 {
+    match asked.map(str::trim).and_then(|v| v.parse::<u64>().ok()) {
+        Some(0) => 0,
+        Some(mb) => mb.max(64) << 20,
+        None if amd => 512 << 20,
+        None => 0,
+    }
+}
+
+fn premake_heaps_for(asked: Option<&str>) -> usize {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("0" | "off" | "false" | "no") => 0,
+        Some("1" | "on" | "true" | "yes") => 4,
+        Some(v) => v.parse::<usize>().map_or(2, |n| n.min(8)),
+        None => 2,
+    }
+}
+
+fn tex_keep_hot_for(asked: Option<&str>) -> bool {
+    !matches!(
+        asked.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn heap_pass_helpers_for(asked: Option<&str>) -> usize {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("0" | "off" | "false" | "no") => 0,
+        Some("on" | "true" | "yes" | "auto") => HEAP_PASS_HELPERS_AUTO,
+        Some(v) => v.parse::<usize>().map_or(HEAP_PASS_HELPERS_AUTO, |n| n.min(6)),
+        None => HEAP_PASS_HELPERS_AUTO,
+    }
+}
+
+fn fsr_hudless_for(asked: Option<&str>) -> bool {
+    !matches!(
+        asked.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn fsr_auto_exposure_for(asked: Option<&str>) -> FsrAutoExposure {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "on" | "true" | "yes") => FsrAutoExposure::Keep,
+        Some("0" | "off" | "false" | "no") => FsrAutoExposure::StripAlways,
+        _ => FsrAutoExposure::StripOnFsr4Hdr,
     }
 }
 
@@ -1127,10 +1247,71 @@ mod tests {
             || None,
             |key| {
                 assert_ne!(key, "LARP_AMD_GLASS_PREPASS");
+                assert!(!key.starts_with("LARP_AMD_"), "NVIDIA must not query {key}");
                 Ok(" 0 ".to_owned())
             },
         );
         assert!(!nv.whole_buffers && nv.limit_pager_budget);
+    }
+
+    #[test]
+    fn radeon_performance_defaults_stay_isolated_from_other_vendors() {
+        for (pci, id) in [(AMD, 0x73df), (AMD, 0x744c), (AMD, 0x7550), (AMD, 0x7590)] {
+            let native = defaults(pci, id, false);
+            assert!(native.direct_fed_heap, "{id:#x}");
+            assert!(native.submit_ahead, "{id:#x}");
+            assert_eq!(native.alias_heap_max_bytes, 512 << 20, "{id:#x}");
+            assert_eq!(native.premake_card_heaps, 2, "{id:#x}");
+            assert!(native.tex_keep_hot, "{id:#x}");
+            assert_eq!(native.heap_pass_helpers, HEAP_PASS_HELPERS_AUTO, "{id:#x}");
+            assert!(native.fsr_hudless, "{id:#x}");
+            assert_eq!(native.fsr_auto_exposure, FsrAutoExposure::StripOnFsr4Hdr, "{id:#x}");
+            assert!(native.radeon_antilag2_eligible, "{id:#x}");
+
+            let wine = defaults(pci, id, true);
+            assert!(!wine.direct_fed_heap, "wine {id:#x}");
+            assert!(!wine.submit_ahead, "wine {id:#x}");
+            assert_eq!(wine.alias_heap_max_bytes, 512 << 20, "wine {id:#x}");
+            assert_eq!(wine.premake_card_heaps, 0, "wine {id:#x}");
+            assert!(wine.tex_keep_hot, "wine {id:#x}");
+            assert_eq!(wine.heap_pass_helpers, 0, "wine {id:#x}");
+            assert!(wine.fsr_hudless, "wine {id:#x}");
+            assert_eq!(wine.fsr_auto_exposure, FsrAutoExposure::StripOnFsr4Hdr, "wine {id:#x}");
+            assert!(!wine.radeon_antilag2_eligible, "wine {id:#x}");
+        }
+        for (pci, id) in [(NVIDIA, 0x2684), (INTEL, 0x56a0), (0x1234, 0x7550)] {
+            for wine in [false, true] {
+                let p = HostPolicy::detect(Vendor::from(pci), id, "", wine, || None, |key| {
+                    assert!(!key.starts_with("LARP_AMD_"), "non-AMD {pci:#x} must not read {key}");
+                    Err(VarError::NotPresent)
+                });
+                assert!(!p.direct_fed_heap && !p.submit_ahead && p.alias_heap_max_bytes == 0);
+                assert_eq!(p.premake_card_heaps, 0);
+                assert!(!p.tex_keep_hot && p.heap_pass_helpers == 0 && !p.fsr_hudless);
+                assert_eq!(p.fsr_auto_exposure, FsrAutoExposure::Keep);
+                assert!(!p.radeon_antilag2_eligible);
+            }
+        }
+        // Opt-outs disable every Radeon runtime optimization cleanly.
+        let off = HostPolicy::detect(Vendor::Amd, 0x7550, "", false, || None, |key| {
+            Ok(match key {
+                "LARP_HEAP_DIRECT" | "LARP_SUBMIT_AHEAD" | "LARP_ALIAS_HEAP_MAX_MB"
+                | "LARP_AMD_PREMAKE_HEAPS" | "LARP_AMD_TEX_KEEP_HOT"
+                | "LARP_AMD_HEAP_PASS_HELPERS" | "LARP_AMD_FSR_HUDLESS" => "off",
+                "LARP_AMD_FSR_AUTOEXPOSURE" => "1",
+                _ => "",
+            }
+            .to_owned())
+        });
+        assert!(!off.direct_fed_heap && !off.submit_ahead);
+        assert_eq!(off.alias_heap_max_bytes, 512 << 20); // "off" is non-numeric -> default; "0" disables
+        let zero = HostPolicy::detect(Vendor::Amd, 0x7550, "", false, || None, |key| {
+            Ok(if key == "LARP_ALIAS_HEAP_MAX_MB" { "0" } else { "" }.to_owned())
+        });
+        assert_eq!(zero.alias_heap_max_bytes, 0);
+        assert_eq!(off.premake_card_heaps, 0);
+        assert!(!off.tex_keep_hot && off.heap_pass_helpers == 0 && !off.fsr_hudless);
+        assert_eq!(off.fsr_auto_exposure, FsrAutoExposure::Keep);
     }
 
     #[test]

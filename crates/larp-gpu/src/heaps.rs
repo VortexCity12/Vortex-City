@@ -480,6 +480,7 @@ pub(crate) fn second() {
     let limit = upload_spares(give, headroom, video, UPLOAD_SPARES.load(Ordering::Relaxed));
     UPLOAD_SPARES.store(limit, Ordering::Relaxed);
     CARD_SHORT.store(card_short(video), Ordering::Relaxed);
+    premake_start();
     crate::detile_gpu::trim_idle();
     let pressure = limit < UPLOAD_LIMIT;
     if pressure || crate::perf_flags::upload_heap_retain() {
@@ -490,6 +491,85 @@ pub(crate) fn second() {
     if give && reaper().is_some() {
         offer_idle_pc_spares();
     }
+}
+
+/// Minimum dedicated VRAM (12,096 MiB) for background heap pre-creation,
+/// matching 12 GB+ Radeon cards as Windows reports them (RX 6750 XT reports
+/// ~12,242 MiB) while excluding 8 GB and 10 GB cards.
+const PREMAKE_CARD_LEAST: u64 = (12 << 30) - (192 << 20);
+
+fn premake_eligible(count: usize, dedicated: u64) -> usize {
+    if dedicated < PREMAKE_CARD_LEAST { 0 } else { count }
+}
+
+fn premake_room(used: u64, target: u64, size: u64) -> bool {
+    used.saturating_add(size) <= target
+}
+
+/// Pre-creates empty card and upload heaps on a low-priority background thread
+/// on >=12 GB Radeon adapters (`HostPolicy::premake_card_heaps`) so early world
+/// frames avoid synchronous `CreateHeap` stalls.
+fn premake_start() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let Some(host) = crate::host::host() else { return };
+    if !crate::vendor::selected() {
+        return;
+    }
+    ONCE.call_once(|| {
+        let count = premake_eligible(crate::vendor::policy().premake_card_heaps, host.adapter_memory());
+        if count == 0 {
+            return;
+        }
+        let device = host.device.clone();
+        let size = heap_size_of(Kind::Card);
+        let upload_size = heap_size_of(Kind::Upload);
+        let upload_room = host
+            .video_memory()
+            .is_some_and(|[_, _, budget, used]| used.saturating_add(upload_size * count as u64) <= budget / 2);
+        let work = move || {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+            // SAFETY: pseudo-handle of the current thread.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            let began = std::time::Instant::now();
+            let mut made = 0usize;
+            for _ in 0..count {
+                let room = crate::cardmem::figures().is_some_and(|f| premake_room(f.used, f.target(), size));
+                let grown = room && {
+                    let _turn = crate::perf_flags::heap_grow_one()
+                        .then(|| GROWTH[Kind::Card as usize].lock().unwrap_or_else(|e| e.into_inner()));
+                    grow(&device, Kind::Card, 0).is_some()
+                };
+                if !grown {
+                    break;
+                }
+                made += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let card_ms = began.elapsed().as_millis() as u64;
+            let mut uploads = 0usize;
+            for _ in 0..if upload_room { count } else { 0 } {
+                let turn = crate::perf_flags::heap_grow_one().then(|| UPLOAD_GROWTH.begin(UPLOAD_WAIT));
+                if matches!(turn, Some(None)) || grow(&device, Kind::Upload, 0).is_none() {
+                    break;
+                }
+                drop(turn);
+                uploads += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            tracing::info!(
+                asked = count,
+                made,
+                uploads,
+                heap_mb = size >> 20,
+                card_ms,
+                ms = began.elapsed().as_millis() as u64,
+                "memory: card and upload heaps pre-created in background"
+            );
+        };
+        let _ = std::thread::Builder::new().name("larp-heap-premake".into()).spawn(work);
+    });
 }
 
 fn trim_upload_spares(ram: bool, limit: usize) {
@@ -1829,4 +1909,26 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[2].load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod premake_tests {
+    use super::*;
+
+    #[test]
+    fn premake_requires_12gb_floor_and_target_headroom() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(premake_eligible(2, 8 << 30), 0);
+        assert_eq!(premake_eligible(2, 10 << 30), 0);
+        assert_eq!(premake_eligible(2, 12_095 * MIB), 0);
+        assert_eq!(premake_eligible(2, 12_096 * MIB), 2);
+        assert_eq!(premake_eligible(2, 12_242 * MIB), 2);
+        assert_eq!(premake_eligible(2, 16 << 30), 2);
+        assert_eq!(premake_eligible(0, 16 << 30), 0);
+
+        assert!(premake_room(10 << 30, 14 << 30, 128 << 20));
+        assert!(premake_room((14 << 30) - (128 << 20), 14 << 30, 128 << 20));
+        assert!(!premake_room((14 << 30) - (64 << 20), 14 << 30, 128 << 20));
+        assert!(!premake_room(u64::MAX, 14 << 30, 128 << 20));
+    }
 }

@@ -62,7 +62,7 @@ export function updateHomeDashboard(): void {
             <div class="vc-hero-copy">
               <div class="vc-eyebrow-row">
                 <span class="vc-eyebrow">VORTEX-CITY</span>
-                ${ver ? `<span class="vc-ver-pill">${esc(ver)}</span>` : ''}
+                ${ver ? `<button type="button" class="vc-ver-pill" popovertarget="update-menu" title="${tx('Check for updates')}">${esc(ver)}</button>` : ''}
               </div>
               <h1 class="vc-hero-title">${esc(heading)}</h1>
               ${subtitle ? `<p class="vc-hero-sub">${esc(subtitle)}</p>` : ''}

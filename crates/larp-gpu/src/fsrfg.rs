@@ -299,6 +299,9 @@ pub(crate) struct Frame<'a> {
     /// The title's picture, in the same state; and the generated one's
     /// texture, in the state of unordered access. Each is left as it was.
     pub picture: &'a ID3D12Resource,
+    /// Optional HUD-less colour captured before the title's interface composite.
+    /// Passed only when its dimensions match `size` (avoids invalid-call loss).
+    pub hudless: Option<&'a ID3D12Resource>,
     pub output: &'a ID3D12Resource,
     pub size: [u32; 2],
     pub format: DXGI_FORMAT,
@@ -378,6 +381,21 @@ impl Context {
         let frame = self.next.fetch_add(1, Relaxed);
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
         let mut handle = self.handle;
+        let hudless = match f.hudless {
+            Some(h) if dims(h) == f.size => ffx::resource(h, ffx::STATE_COMPUTE_READ),
+            Some(h) => {
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, Relaxed) {
+                    tracing::warn!(
+                        hudless = ?dims(h),
+                        output = ?f.size,
+                        "FSR frame generation: HUD-less picture size differs from output; generating without HUD-less"
+                    );
+                }
+                Resource::NONE
+            }
+            None => Resource::NONE,
+        };
         let configure = Configure {
             header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
             swap_chain: f.swap_chain,
@@ -387,7 +405,7 @@ impl Context {
             generation_callback_context: std::ptr::null_mut(),
             enabled: true,
             allow_async: false,
-            hudless: Resource::NONE,
+            hudless,
             flags: NO_SWAP_CHAIN,
             only_generated: false,
             rect,

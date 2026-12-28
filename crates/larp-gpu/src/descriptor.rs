@@ -189,6 +189,12 @@ impl Heap {
         (index < self.desc.count).then(|| self.start + u64::from(index) * step)
     }
 
+    /// `(start, count, step)` for lock-free handle computation across threads.
+    pub(crate) fn handle_layout(&self) -> Option<(u64, u32, u64)> {
+        let step = u64::from(increment(self.desc.kind)?);
+        Some((self.start, self.desc.count, step))
+    }
+
     /// The descriptor index of `handle` in this heap, if it lies in it.
     #[inline]
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {

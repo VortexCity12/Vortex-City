@@ -98,6 +98,19 @@ const HIGH_DYNAMIC_RANGE: u32 = 1 << 0;
 const DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const MV_JITTERED: u32 = 1 << 2;
 const DEPTH_INVERTED: u32 = 1 << 3;
+const AUTO_EXPOSURE: u32 = 1 << 4;
+
+fn adjusted_create_flags(flags: u32, policy: crate::vendor::FsrAutoExposure, is_fsr4: bool) -> u32 {
+    use crate::vendor::FsrAutoExposure;
+    match policy {
+        FsrAutoExposure::Keep => flags,
+        FsrAutoExposure::StripAlways => flags & !AUTO_EXPOSURE,
+        FsrAutoExposure::StripOnFsr4Hdr if is_fsr4 && (flags & HIGH_DYNAMIC_RANGE) != 0 => {
+            flags & !AUTO_EXPOSURE
+        }
+        FsrAutoExposure::StripOnFsr4Hdr => flags,
+    }
+}
 
 /// The runtime's answer, at the first ask.
 static PREPARED: OnceLock<Result<String, String>> = OnceLock::new();
@@ -262,9 +275,26 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     if version.is_some() {
         backend.header.next = &mut version_desc.header;
     }
+    let ae_policy = crate::vendor::policy().fsr_auto_exposure;
+    let is_fsr4 = ae_policy == crate::vendor::FsrAutoExposure::StripOnFsr4Hdr
+        && ffx::versions(ffx::CREATE_UPSCALE)
+            .first()
+            .is_some_and(|(_, name)| name.trim().starts_with('4'));
+    let flags = adjusted_create_flags(title.flags, ae_policy, is_fsr4);
+    if flags != title.flags {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                before = format_args!("{:#x}", title.flags),
+                after = format_args!("{:#x}", flags),
+                is_fsr4,
+                "FSR: cleared auto-exposure flag on upscaler context (LARP_AMD_FSR_AUTOEXPOSURE)"
+            );
+        }
+    }
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
-        flags: title.flags,
+        flags,
         max_render: title.max_render,
         max_upscale: title.max_upscale,
         message: Some(message as Message),
@@ -614,5 +644,18 @@ mod dispatch_tests {
         );
         assert_eq!(result, ffx::OK);
         assert!(moved.is_empty());
+    }
+
+    #[test]
+    fn auto_exposure_flag_follows_vendor_policy_and_fsr_generation() {
+        use crate::vendor::FsrAutoExposure;
+        let hdr_ae = super::HIGH_DYNAMIC_RANGE | super::AUTO_EXPOSURE;
+        let sdr_ae = super::AUTO_EXPOSURE;
+        assert_eq!(super::adjusted_create_flags(hdr_ae, FsrAutoExposure::Keep, true), hdr_ae);
+        assert_eq!(super::adjusted_create_flags(hdr_ae, FsrAutoExposure::StripOnFsr4Hdr, true), super::HIGH_DYNAMIC_RANGE);
+        assert_eq!(super::adjusted_create_flags(hdr_ae, FsrAutoExposure::StripOnFsr4Hdr, false), hdr_ae);
+        assert_eq!(super::adjusted_create_flags(sdr_ae, FsrAutoExposure::StripOnFsr4Hdr, true), sdr_ae);
+        assert_eq!(super::adjusted_create_flags(sdr_ae, FsrAutoExposure::StripAlways, false), 0);
+        assert_eq!(super::adjusted_create_flags(hdr_ae, FsrAutoExposure::StripAlways, false), super::HIGH_DYNAMIC_RANGE);
     }
 }

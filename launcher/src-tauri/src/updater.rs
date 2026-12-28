@@ -37,9 +37,11 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
     Some(std::str::from_utf8(stamp).ok()?.trim_end_matches(';').to_owned())
 }
 
-const RELEASE_HOST: &str = "git.gtahub.st";
-const RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases";
-const RELEASE_PAGE: &str = "https://git.gtahub.st/skuza/vodka/releases";
+const RELEASE_SOURCE: &str = "github.com/VortexCity12/Vortex-City";
+const RELEASE_API_HOST: &str = "api.github.com";
+const RELEASE_WEB_HOST: &str = "github.com";
+const RELEASE_API: &str = "https://api.github.com/repos/VortexCity12/Vortex-City/releases";
+const RELEASE_PAGE: &str = "https://github.com/VortexCity12/Vortex-City/releases";
 pub const ASSET_NAME: &str = "vortex-city-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -223,54 +225,75 @@ fn parse_checksum(contents: &str, filename: &str) -> Option<String> {
     None
 }
 
-fn allowed_update_url(url: &str) -> bool {
-    Url::parse(url).is_ok_and(|url| is_release_host(&url))
-}
-
-fn is_release_host(url: &Url) -> bool {
+fn clean_https_host(url: &Url, host: &str) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && url.host_str() == Some(RELEASE_HOST)
+        && url.fragment().is_none()
+        && url.host_str() == Some(host)
 }
 
-// Forgejo redirects each asset to a numbered attachment on lucia.st (#2490).
-// This host may serve the requested file, but cannot supply release metadata.
-fn mirror_attachment(url: &Url) -> Option<(&str, &str)> {
-    let path = url
-        .as_str()
-        .strip_prefix("https://lucia.st/git/skuza/vodka/")?;
-    let (tag, rest) = path.split_once('/')?;
-    let (id, name) = rest.split_once('/')?;
+pub(super) fn is_api_url(url: &Url) -> bool {
+    clean_https_host(url, RELEASE_API_HOST)
+        && (url.path() == "/repos/VortexCity12/Vortex-City/releases"
+            || url.path().starts_with("/repos/VortexCity12/Vortex-City/releases/"))
+}
+
+fn valid_release_tag(tag: &str) -> bool {
     if let Some((base, pre)) = tag.split_once('-') {
-        history::stable(base)?;
-        let (channel, number) = pre.split_once('.')?;
-        if !matches!(channel, "beta" | "rc")
-            || number.is_empty()
-            || !number.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
+        if history::stable(base).is_none() {
+            return false;
         }
+        let Some((channel, number)) = pre.split_once('.') else {
+            return false;
+        };
+        matches!(channel, "beta" | "rc")
+            && !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit())
     } else {
-        history::stable(tag)?;
+        history::stable(tag).is_some()
     }
-    (!id.is_empty()
-        && id.bytes().all(|b| b.is_ascii_digit())
-        && matches!(name, CHECKSUMS_NAME | ASSET_NAME))
-    .then_some((tag, name))
+}
+
+fn github_release_download(url: &Url) -> Option<(&str, &str)> {
+    if !clean_https_host(url, RELEASE_WEB_HOST) || url.query().is_some() {
+        return None;
+    }
+    let rest = url
+        .path()
+        .strip_prefix("/VortexCity12/Vortex-City/releases/download/")?;
+    let (tag, name) = rest.split_once('/')?;
+    (valid_release_tag(tag) && matches!(name, CHECKSUMS_NAME | ASSET_NAME)).then_some((tag, name))
+}
+
+fn github_asset_cdn(url: &Url) -> bool {
+    (clean_https_host(url, "release-assets.githubusercontent.com")
+        || clean_https_host(url, "objects.githubusercontent.com"))
+        && url.path().starts_with("/github-production-release-asset")
+        && !url.path().contains("..")
+        && !url.path().to_ascii_lowercase().contains("%2e")
+}
+
+fn allowed_update_url(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| github_release_download(&url).is_some())
+}
+
+fn allowed_asset_response_url(url: &Url) -> bool {
+    github_release_download(url).is_some() || github_asset_cdn(url)
 }
 
 fn allowed_response_url(url: &Url) -> bool {
-    is_release_host(url) || mirror_attachment(url).is_some()
+    is_api_url(url) || allowed_asset_response_url(url)
 }
 
 fn allowed_redirect(previous: &[Url], next: &Url) -> bool {
-    // GTA Hub serves metadata directly. Only the requested attachment may redirect.
-    let ([original], Some((tag, name))) = (previous, mirror_attachment(next)) else {
+    // GitHub API serves metadata directly. Only a single hop from a Vortex-City
+    // release download URL on github.com to GitHub's official asset CDN is allowed.
+    let [original] = previous else {
         return false;
     };
-    original.as_str() == format!("{}/download/{tag}/{name}", RELEASE_PAGE)
+    github_release_download(original).is_some() && github_asset_cdn(next)
 }
 
 fn http_client(timeout: Duration) -> Result<Client> {
@@ -402,6 +425,10 @@ fn download_verified_zip(
         "SHA256SUMS.txt download returned HTTP {}",
         sums_resp.status()
     );
+    ensure!(
+        allowed_asset_response_url(sums_resp.url()),
+        "Unexpected checksums host"
+    );
     let sums_text = history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
     let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
         .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
@@ -421,7 +448,7 @@ fn download_verified_zip(
         response.status()
     );
     ensure!(
-        allowed_response_url(response.url()),
+        allowed_asset_response_url(response.url()),
         "Unexpected download host"
     );
     let total = response.content_length().or(info.asset_size);
@@ -796,7 +823,7 @@ impl UpdateTarget<'_> {
     }
 }
 
-/// Resolve the selected tag again from GTA Hub before installing.
+/// Resolve the selected tag again from GitHub before installing.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
     let info = match version {
         Some(tag) => history::rollback(tag)?,
@@ -850,16 +877,24 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
 #[cfg(test)]
 mod tests {
     #[test]
-    fn only_gtahub_can_supply_release_metadata_and_assets() {
-        assert!(allowed_update_url(RELEASE_API));
+    fn only_vortex_city_github_can_supply_release_metadata_and_assets() {
+        assert!(is_api_url(&url(RELEASE_API)));
+        assert!(allowed_update_url(&format!("{RELEASE_PAGE}/download/v1.3.0/{ASSET_NAME}")));
+        assert!(allowed_update_url(&format!("{RELEASE_PAGE}/download/v1.3.0/{CHECKSUMS_NAME}")));
         for origin in [
-            "https://git.vodka.build", "https://download.vodka.build",
-            "https://github.com", "https://api.github.com", "https://objects.githubusercontent.com",
-            "https://git.gtahub.st:8443", "https://user@git.gtahub.st", "http://git.gtahub.st",
+            "https://git.vodka.build",
+            "https://download.vodka.build",
+            "https://git.gtahub.st",
+            "https://github.com/skuza-oss/vodka/releases/download/v0.7.7/vortex-city-win64.zip",
+            "https://api.github.com/repos/skuza-oss/vodka/releases",
+            "https://github.com:8443/VortexCity12/Vortex-City/releases/download/v1.3.0/vortex-city-win64.zip",
+            "https://user@github.com/VortexCity12/Vortex-City/releases/download/v1.3.0/vortex-city-win64.zip",
+            "http://github.com/VortexCity12/Vortex-City/releases/download/v1.3.0/vortex-city-win64.zip",
         ] {
-            assert!(!allowed_update_url(origin));
-            assert!(!allowed_redirect(&[url(RELEASE_API)], &url(origin)));
+            assert!(!allowed_update_url(origin), "{origin}");
+            assert!(!allowed_redirect(&[url(RELEASE_API)], &url(origin)), "{origin}");
         }
+        assert!(!is_api_url(&url("https://api.github.com/repos/skuza-oss/vodka/releases")));
         assert!(!allowed_redirect(&[url(RELEASE_API)], &url(RELEASE_PAGE)));
     }
 
@@ -1581,102 +1616,113 @@ mod tests {
     }
 
     #[test]
-    fn forgejo_redirects_only_to_the_requested_release_attachment() {
-        for (tag, id, name) in [
-            ("v0.7.7", "16108", CHECKSUMS_NAME),
-            ("v0.7.7", "16105", ASSET_NAME),
-            ("v0.7.6", "14986", CHECKSUMS_NAME),
+    fn github_redirects_only_to_official_release_asset_cdn() {
+        for (tag, name, cdn) in [
+            (
+                "v1.3.0",
+                CHECKSUMS_NAME,
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1513069979/683e1da7-50be-49da-89bd-c8eba92b6c2e?sp=r",
+            ),
+            (
+                "v1.3.0",
+                ASSET_NAME,
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1513069979/9bee357d-7ee6-4f81-bd2d-3559e25ebd90?sp=r",
+            ),
+            (
+                "v1.2.0",
+                ASSET_NAME,
+                "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1513069979/abc?sig=1",
+            ),
         ] {
-            let original = url(&format!(
-                "https://git.gtahub.st/skuza/vodka/releases/download/{tag}/{name}"
-            ));
-            let attachment = url(&format!(
-                "https://lucia.st/git/skuza/vodka/{tag}/{id}/{name}"
-            ));
+            let original = url(&format!("{RELEASE_PAGE}/download/{tag}/{name}"));
+            let attachment = url(cdn);
             assert!(allowed_update_url(original.as_str()));
             assert!(!allowed_update_url(attachment.as_str()));
             assert!(allowed_redirect(&[original], &attachment));
+            assert!(allowed_asset_response_url(&attachment));
             assert!(allowed_response_url(&attachment));
         }
     }
 
     #[test]
-    fn mirror_prerelease_redirects_require_exact_packager_tags() {
-        for tag in ["v1.2.3-beta.2", "v1.2.3-rc.10"] {
-            let original = url(&format!("{}/download/{tag}/{ASSET_NAME}", RELEASE_PAGE));
-            let next = url(&format!("https://lucia.st/git/skuza/vodka/{tag}/1/{ASSET_NAME}"));
-            assert!(allowed_redirect(&[original], &next));
+    fn github_prerelease_download_urls_require_exact_packager_tags() {
+        let cdn = url("https://release-assets.githubusercontent.com/github-production-release-asset/1513069979/id?sp=r");
+        for tag in ["v1.4.0-beta.2", "v1.4.0-rc.10"] {
+            let original = url(&format!("{RELEASE_PAGE}/download/{tag}/{ASSET_NAME}"));
+            assert!(allowed_update_url(original.as_str()), "{tag}");
+            assert!(allowed_redirect(&[original], &cdn), "{tag}");
         }
         for tag in [
-            "1.2.3-beta.1", "v1.2.3-alpha.1", "v1.2.3-beta", "v1.2.3-rc.",
-            "v1.2.3-rc.1.2", "v1.2.3-beta.1+meta", "v1.2.3-rc.-1",
+            "1.4.0-beta.1", "v1.4.0-alpha.1", "v1.4.0-beta", "v1.4.0-rc.",
+            "v1.4.0-rc.1.2", "v1.4.0-beta.1+meta", "v1.4.0-rc.-1",
         ] {
-            let next = url(&format!("https://lucia.st/git/skuza/vodka/{tag}/1/{ASSET_NAME}"));
-            assert!(!allowed_response_url(&next), "{tag}");
+            let original = url(&format!("{RELEASE_PAGE}/download/{tag}/{ASSET_NAME}"));
+            assert!(!allowed_update_url(original.as_str()), "{tag}");
+            assert!(!allowed_redirect(&[original], &cdn), "{tag}");
         }
     }
 
     #[test]
-    fn mirror_redirect_cannot_switch_host_release_or_file() {
-        let previous = [url(
-            "https://git.gtahub.st/skuza/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
-        )];
+    fn github_redirect_cannot_switch_host_repo_or_path() {
+        let previous = [url(&format!("{RELEASE_PAGE}/download/v1.3.0/{CHECKSUMS_NAME}"))];
         for target in [
-            "http://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st.evil.example/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st@evil.example/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://user:pass@lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st:8443/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st/git/other/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/bad/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7//SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt/extra",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt?other",
+            "http://release-assets.githubusercontent.com/github-production-release-asset/1/a",
+            "https://release-assets.githubusercontent.com.evil.example/github-production-release-asset/1/a",
+            "https://release-assets.githubusercontent.com@evil.example/github-production-release-asset/1/a",
+            "https://user:pass@release-assets.githubusercontent.com/github-production-release-asset/1/a",
+            "https://release-assets.githubusercontent.com:8443/github-production-release-asset/1/a",
+            "https://release-assets.githubusercontent.com/other-prefix/1/a",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/../other",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/%2e%2e/other",
+            "https://objects.githubusercontent.com/github-production-release-asset/1/a#frag",
+            "https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
         ] {
             let next = url(target);
             assert!(!allowed_redirect(&previous, &next), "{target}");
-            assert!(!allowed_response_url(&next), "{target}");
+            assert!(!allowed_asset_response_url(&next), "{target}");
         }
-        for target in [
-            "https://lucia.st/git/skuza/vodka/v0.7.6/14986/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16105/vortex-city-win64.zip",
-            "https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
+        for source in [
+            "https://github.com/skuza-oss/vodka/releases/download/v1.3.0/SHA256SUMS.txt",
+            "https://github.com/VortexCity12/Vortex-City/releases/download/v1.3.0/other.exe",
+            "https://github.com/VortexCity12/Vortex-City/releases/download/v1.3.0/SHA256SUMS.txt?x=1",
         ] {
-            assert!(!allowed_redirect(&previous, &url(target)), "{target}");
+            assert!(!allowed_update_url(source), "{source}");
         }
     }
 
     #[test]
-    fn mirror_attachment_is_terminal_and_cannot_serve_metadata_or_github() {
-        let attachment = url("https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt");
+    fn github_cdn_is_terminal_and_cannot_serve_metadata() {
+        let cdn = url("https://release-assets.githubusercontent.com/github-production-release-asset/1513069979/id?sp=r");
+        assert!(!is_api_url(&cdn));
         for original in [
-            "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest",
+            RELEASE_API,
+            "https://api.github.com/repos/VortexCity12/Vortex-City/releases/latest",
             "https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
         ] {
-            assert!(!allowed_redirect(&[url(original)], &attachment));
+            assert!(!allowed_redirect(&[url(original)], &cdn));
         }
-        let mirror =
-            url("https://git.gtahub.st/skuza/vodka/releases/download/v0.7.7/SHA256SUMS.txt");
-        assert!(!allowed_redirect(&[mirror.clone(), attachment], &mirror));
+        let download = url(&format!("{RELEASE_PAGE}/download/v1.3.0/{CHECKSUMS_NAME}"));
+        assert!(!allowed_redirect(&[download, cdn.clone()], &cdn));
     }
 
-    /// Network: `cargo test -- --ignored mirror_release_is_usable`.
+    /// Network: `cargo test --manifest-path launcher/src-tauri/Cargo.toml github_release_is_usable -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn mirror_release_is_usable() {
-        let info = check().expect("mirror answers");
-        assert_eq!(info.source, "git.gtahub.st");
+    fn github_release_is_usable() {
+        let info = check().expect("GitHub releases API answers");
+        assert_eq!(info.source, RELEASE_SOURCE);
         assert!(info.asset_url.as_deref().is_some_and(allowed_update_url));
         assert!(info.checksums_url.as_deref().is_some_and(allowed_update_url));
-        println!("mirror latest v{} {:?}", info.latest_version, info.asset_url);
+        println!("github latest v{} {:?}", info.latest_version, info.asset_url);
 
         let client = http_client(Duration::from_secs(20)).unwrap();
         let sums = client.get(info.checksums_url.unwrap()).send().unwrap();
         assert!(sums.status().is_success());
+        assert!(allowed_asset_response_url(sums.url()));
         let text = history::response_text(sums, 64 * 1024).unwrap();
         assert!(parse_checksum(&text, ASSET_NAME).is_some());
         let zip = client.head(info.asset_url.unwrap()).send().unwrap();
         assert!(zip.status().is_success());
-        assert!(allowed_response_url(zip.url()));
+        assert!(allowed_asset_response_url(zip.url()));
     }
 }

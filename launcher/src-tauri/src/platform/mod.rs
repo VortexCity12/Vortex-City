@@ -64,9 +64,7 @@ pub(crate) struct Capabilities {
 pub(crate) fn capabilities(base: &Path, c: &Config) -> Capabilities {
     let root = c.paths.larp_exe.parent().map(Path::to_owned);
     let facts = Capabilities {
-        // Vortex-City has no release server of its own yet (see upstream_updates_disabled):
-        // the launcher offers no check and makes no request.
-        update_mode: "off",
+        update_mode: "automatic",
         archive: "vortex-city-win64.zip",
         profile: true,
         agility: true,

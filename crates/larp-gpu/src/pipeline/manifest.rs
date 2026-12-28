@@ -487,6 +487,18 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DSTORAGE_PREFETCH_MB",
     "LARP_DSTORAGE_PREFETCH_RECORD",
     "LARP_DSTORAGE_PREFETCH_MIN_FREE_MB",
+    // Radeon runtime-only optimizations and Anti-Lag 2 controls.
+    "LARP_ALIAS_HEAP_MAX_MB",
+    "LARP_AMD_PREMAKE_HEAPS",
+    "LARP_AMD_TEX_KEEP_HOT",
+    "LARP_AMD_HEAP_PASS_HELPERS",
+    "LARP_AMD_HEAP_PASS_MIN",
+    "LARP_AMD_FSR_HUDLESS",
+    "LARP_AMD_FSR_HUDLESS_TRIM",
+    "LARP_AMD_FSR_AUTOEXPOSURE",
+    "LARP_AMD_ANTILAG2",
+    "LARP_AMD_ANTILAG2_MAX_FPS",
+    "LARP_AMD_ANTILAG2_WITH_FG",
     // Window placement only. Resolution and HDR still count separately.
     "LARP_DISPLAY",
     "LARP_WINDOW_MEMORY",

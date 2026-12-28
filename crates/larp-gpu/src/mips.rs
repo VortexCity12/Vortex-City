@@ -2723,6 +2723,38 @@ pub fn cpu_image(handle: u64) -> Option<CpuImage> {
 /// submissions running at the drop have finished (`crate::host::retire`).
 const GOING_FRAMES: u64 = 3;
 
+/// Bit separating reused/ghost-returned kept mips (`HOT_BIT..`) from
+/// cold one-shot kept mips (`0..HOT_BIT`) in `Store::kept`'s `BTreeMap`.
+const HOT_BIT: u64 = 1 << 63;
+
+/// Bounded FIFO ring of recently evicted mip names so a re-requested mip
+/// enters the hot tier on its next release (`HostPolicy::tex_keep_hot`).
+const GHOSTS_CAP: usize = 4096;
+
+#[derive(Default)]
+struct Ghosts {
+    order: VecDeque<Name>,
+    names: HashSet<Name>,
+}
+
+impl Ghosts {
+    fn push(&mut self, name: Name) {
+        if !self.names.insert(name) {
+            return;
+        }
+        while self.order.len() >= GHOSTS_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.names.remove(&old);
+            }
+        }
+        self.order.push_back(name);
+    }
+
+    fn returned(&mut self, name: Name) -> bool {
+        self.names.remove(&name)
+    }
+}
+
 /// A texture of the store.
 struct Stored {
     hosted: Arc<Hosted>,
@@ -2733,6 +2765,8 @@ struct Stored {
     users: u32,
     since: u64,
     bytes: u64,
+    /// Number of times this mip was reused from `kept` or returned after eviction.
+    reuses: u32,
     /// With [`kept_check`]: its pieces' hashes.
     hashes: Option<Arc<Hashes>>,
 }
@@ -2746,6 +2780,8 @@ struct Store {
     kept: BTreeMap<u64, Name>,
     tick: u64,
     kept_bytes: u64,
+    /// Recently evicted names for two-tier hot/cold eviction.
+    ghosts: Ghosts,
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
@@ -2808,6 +2844,9 @@ impl Store {
         if s.users == 0 {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            if crate::vendor::policy().tex_keep_hot {
+                s.reuses = s.reuses.saturating_add(1);
+            }
             add(FROM_KEPT, 1);
         } else {
             add(FROM_SHOWN, 1);
@@ -2831,7 +2870,12 @@ impl Store {
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
-        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
+        let reuses = if crate::vendor::policy().tex_keep_hot {
+            u32::from(self.ghosts.returned(name))
+        } else {
+            0
+        };
+        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, reuses, hashes });
         true
     }
 
@@ -2849,8 +2893,9 @@ impl Store {
             return;
         };
         self.tick += 1;
-        (s.since, s.bytes) = (self.tick, bytes);
-        self.kept.insert(self.tick, name);
+        let since = kept_key(self.tick, s.reuses, crate::vendor::policy().tex_keep_hot);
+        (s.since, s.bytes) = (since, bytes);
+        self.kept.insert(since, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
         self.trim();
@@ -2956,12 +3001,65 @@ impl Store {
     fn drop_named(&mut self, frame: u64, name: Name) -> Option<u64> {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+        if crate::vendor::policy().tex_keep_hot {
+            self.ghosts.push(name);
+        }
         self.note_drop(crate::host::started(), frame, s.bytes);
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
+    }
+}
+
+fn kept_key(tick: u64, reuses: u32, hot_enabled: bool) -> u64 {
+    if hot_enabled && reuses > 0 { tick | HOT_BIT } else { tick }
+}
+
+#[cfg(test)]
+mod hot_tier_tests {
+    use super::*;
+
+    #[test]
+    fn cold_one_shot_mips_evict_before_hot_reused_mips_when_enabled() {
+        let cold_a = Name { path: 1, index: 1, first: 0 };
+        let hot_b = Name { path: 1, index: 2, first: 0 };
+        let cold_c = Name { path: 1, index: 3, first: 0 };
+        let mut kept = BTreeMap::new();
+        // Enabled: reused item enters the high tier (`HOT_BIT`), even though it was released earlier than `cold_c`.
+        kept.insert(kept_key(1, 0, true), cold_a);
+        kept.insert(kept_key(2, 1, true), hot_b);
+        kept.insert(kept_key(3, 0, true), cold_c);
+        assert_eq!(kept.pop_first().map(|(_, n)| n), Some(cold_a));
+        assert_eq!(kept.pop_first().map(|(_, n)| n), Some(cold_c));
+        assert_eq!(kept.pop_first().map(|(_, n)| n), Some(hot_b));
+
+        // Disabled: strict FIFO/LRU order.
+        let mut lru = BTreeMap::new();
+        lru.insert(kept_key(1, 0, false), cold_a);
+        lru.insert(kept_key(2, 1, false), hot_b);
+        lru.insert(kept_key(3, 0, false), cold_c);
+        assert_eq!(lru.pop_first().map(|(_, n)| n), Some(cold_a));
+        assert_eq!(lru.pop_first().map(|(_, n)| n), Some(hot_b));
+        assert_eq!(lru.pop_first().map(|(_, n)| n), Some(cold_c));
+    }
+
+    #[test]
+    fn ghosts_ring_marks_returned_names_and_evicts_oldest() {
+        let mut ghosts = Ghosts::default();
+        let n0 = Name { path: 9, index: 0, first: 0 };
+        let n1 = Name { path: 9, index: 1, first: 0 };
+        ghosts.push(n0);
+        ghosts.push(n1);
+        assert!(ghosts.returned(n0));
+        assert!(!ghosts.returned(n0));
+        assert!(ghosts.returned(n1));
+        for i in 0..=GHOSTS_CAP {
+            ghosts.push(Name { path: 7, index: i as u32, first: 0 });
+        }
+        assert!(!ghosts.returned(Name { path: 7, index: 0, first: 0 }));
+        assert!(ghosts.returned(Name { path: 7, index: GHOSTS_CAP as u32, first: 0 }));
     }
 }
 
@@ -5267,6 +5365,7 @@ mod kept_limit_tests {
             key: [0; 14],
             users: 0,
             since: tick,
+            reuses: 0,
             bytes,
             hashes: None,
         });

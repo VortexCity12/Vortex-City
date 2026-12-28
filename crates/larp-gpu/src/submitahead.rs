@@ -50,16 +50,29 @@ use std::time::Instant;
 const MOST_QUEUED: usize = 64;
 
 /// Whether an opt-in switch value enables the feature (`1`, `on`, `true`).
+#[cfg(test)]
 fn opted_value(v: &str) -> bool {
     let v = v.trim();
     v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
 }
 
-/// Whether `LARP_SUBMIT_AHEAD=1` is active (opt-in, default off).
+/// Whether `LARP_SUBMIT_AHEAD` is active. Defaults ON on native Radeon
+/// adapters (`HostPolicy::submit_ahead`) and OFF elsewhere. Never latches
+/// before a host device is selected unless explicitly overridden.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    let explicit = std::env::var("LARP_SUBMIT_AHEAD")
+        .ok()
+        .and_then(|v| parse_switch(&v));
+    if explicit.is_none() && !crate::vendor::selected() {
+        return false;
+    }
+    let wanted = explicit.unwrap_or_else(|| crate::vendor::policy().submit_ahead);
     *ON.get_or_init(|| {
-        if !std::env::var("LARP_SUBMIT_AHEAD").is_ok_and(|v| opted_value(&v)) {
+        if !wanted {
             return false;
         }
         if !crate::host::late() {
@@ -72,6 +85,17 @@ pub(crate) fn on() -> bool {
         );
         true
     })
+}
+
+fn parse_switch(v: &str) -> Option<bool> {
+    let v = v.trim();
+    if v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes") {
+        Some(true)
+    } else if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// A call queued for `larp-submit-ahead`.
@@ -153,10 +177,12 @@ fn add(i: usize, n: u64) {
     STATS[i].fetch_add(n, Relaxed);
 }
 
-/// Spawns `larp-submit-ahead` once; returns false if spawning failed (calls run inline).
+/// Spawns `larp-submit-ahead` once with the pipeline worker stack (8 MiB on
+/// native Windows) so stolen thin-list translations compiling inside the GPU
+/// driver never overflow a default 1 MiB stack.
 fn started() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
-    *STARTED.get_or_init(|| match std::thread::Builder::new().name("larp-submit-ahead".into()).spawn(worker) {
+    *STARTED.get_or_init(|| match crate::pipeline::worker_builder().name("larp-submit-ahead".into()).spawn(worker) {
         Ok(_) => true,
         Err(e) => {
             tracing::warn!(error = %e, "submit ahead (LARP_SUBMIT_AHEAD): failed to spawn worker thread; running inline");
@@ -321,7 +347,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn opt_in_parsing_accepts_expected_values() {
+    fn opt_in_and_opt_out_parsing_accepts_expected_values() {
         assert!(opted_value("1"));
         assert!(opted_value(" 1 "));
         assert!(opted_value("on"));
@@ -332,6 +358,23 @@ mod tests {
         assert!(!opted_value("false"));
         assert!(!opted_value(""));
         assert!(!opted_value("2"));
+        assert_eq!(super::parse_switch("1"), Some(true));
+        assert_eq!(super::parse_switch(" ON "), Some(true));
+        assert_eq!(super::parse_switch("true"), Some(true));
+        assert_eq!(super::parse_switch("yes"), Some(true));
+        assert_eq!(super::parse_switch("0"), Some(false));
+        assert_eq!(super::parse_switch(" OFF "), Some(false));
+        assert_eq!(super::parse_switch("false"), Some(false));
+        assert_eq!(super::parse_switch("no"), Some(false));
+        assert_eq!(super::parse_switch(""), None);
+        assert_eq!(super::parse_switch("2"), None);
+    }
+
+    #[test]
+    fn unselected_vendor_without_override_stays_off() {
+        if !crate::vendor::selected() && std::env::var_os("LARP_SUBMIT_AHEAD").is_none() {
+            assert!(!super::on());
+        }
     }
 
     /// Calls run in strict FIFO order even past a full line, and `wait_all` waits for completion.

@@ -10082,6 +10082,17 @@ impl State {
         for (count, n) in HEAP_PASS_WHY.iter().zip(why) {
             count.fetch_add(n, Ordering::Relaxed);
         }
+        // Build dirty buffer-view slot mirrors in parallel when `slots.len()` meets
+        // the threshold on native Radeon (`HostPolicy::heap_pass_helpers`).
+        if let Some((start, count, step)) = heap.handle_layout() {
+            crate::heappass::premake(slots.len(), &|n| {
+                let index = slots[n];
+                if index < count {
+                    let handle = start + u64::from(index) * step;
+                    let _ = host.mirror_for_heap_pass_entry(index, handle);
+                }
+            });
+        }
         // Whether the device was there before the pass: a view that removes
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -15540,6 +15551,18 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let recorded =
                 self.record_before(list, false, || format!("draw {count}x{instances} from {from} instance {first_instance}"));
+            if crate::hudless::wanted()
+                && count == 3
+                && instances == 1
+                && self.depth == 0
+                && self.targets.len() == 1
+                && self.targets[0] != 0
+                && let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This)
+                && !p.compute
+                && !p.mesh
+            {
+                crate::hudless::before_target_draw(list, self.targets[0] as This, p, true);
+            }
             list.note_gpu_work();
             // SAFETY: an open list with everything set.
             unsafe {

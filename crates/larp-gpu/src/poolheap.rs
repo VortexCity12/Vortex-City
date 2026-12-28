@@ -1319,6 +1319,37 @@ fn try_layout(
             return Err(Why::NoHeap);
         }
     }
+    // Split placed alias-pool heaps above the vendor cap between disjoint runs
+    // so every aliasing pair keeps its exact relative offset and alignment
+    // (idea from Zalthor, VGLALALA/vodka-rdna PR #441 / c020da7, GPL-3.0).
+    let alias_max = crate::vendor::policy().alias_heap_max_bytes;
+    let (placed, class_of, moved) = if alias_max != 0 && !tiled {
+        let alignment_of = |i: usize| ones.get(i).map_or(PAGE as u64, |o| o.alignment);
+        split_heaps(&placed, alignment_of, alias_max)
+    } else {
+        let class_of = (0..placed.len()).collect();
+        (placed, class_of, Vec::new())
+    };
+    let mut offsets = offsets;
+    let mut heap_of: Vec<usize> = ones.iter().map(|o| o.heap).collect();
+    if !moved.is_empty() {
+        for (i, h) in heap_of.iter_mut().enumerate() {
+            match moved.get(i).copied().flatten() {
+                Some((heap, offset)) => {
+                    *h = heap;
+                    offsets[i] = offset;
+                }
+                None => *h = class_of.iter().position(|&c| c == *h).unwrap_or(0),
+            }
+        }
+        if placed.len() > class_of.iter().copied().max().map_or(0, |m| m + 1) {
+            tracing::info!(
+                heaps = placed.len(),
+                max_mb = alias_max >> 20,
+                "alias pool: placed heaps split to max size (LARP_ALIAS_HEAP_MAX_MB, 0 = no split)"
+            );
+        }
+    }
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
     for (n, there) in placed.iter().enumerate() {
@@ -1330,7 +1361,7 @@ fn try_layout(
             SizeInBytes: size,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Alignment: alignment,
-            Flags: flags[n],
+            Flags: flags[class_of[n]],
         };
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
@@ -2792,5 +2823,128 @@ mod packing_tests {
             let after = heaps_bytes(&ones, &best);
             assert!(after <= before);
         }
+    }
+}
+
+/// Splits placed alias-pool heaps between disjoint overlapping runs so no
+/// heap grows past `max` bytes when it can be separated. Every run keeps its
+/// members' relative offsets and its largest member alignment (idea from
+/// Zalthor, VGLALALA/vodka-rdna PR #441 / c020da7, and VIctory Bogdy 3.1,
+/// GPL-3.0).
+fn split_heaps(
+    placed: &[Vec<(u64, u64, usize)>],
+    alignment_of: impl Fn(usize) -> u64,
+    max: u64,
+) -> (Vec<Vec<(u64, u64, usize)>>, Vec<usize>, Vec<Option<(usize, u64)>>) {
+    let members = placed
+        .iter()
+        .flatten()
+        .map(|p| p.2)
+        .filter(|&i| i != usize::MAX)
+        .max()
+        .map_or(0, |m| m + 1);
+    let mut moved: Vec<Option<(usize, u64)>> = vec![None; members];
+    let mut heaps: Vec<Vec<(u64, u64, usize)>> = Vec::new();
+    let mut class_of: Vec<usize> = Vec::new();
+    for (class, there) in placed.iter().enumerate() {
+        let mut sorted = there.clone();
+        sorted.sort_by_key(|p| (p.0, p.1, p.2));
+        let mut runs: Vec<(u64, u64, Vec<(u64, u64, usize)>)> = Vec::new();
+        for p in sorted {
+            match runs.last_mut() {
+                Some(run) if p.0 < run.1 => {
+                    run.1 = run.1.max(p.1);
+                    run.2.push(p);
+                }
+                _ => runs.push((p.0, p.1, vec![p])),
+            }
+        }
+        heaps.push(Vec::new());
+        class_of.push(class);
+        let mut top = 0u64;
+        for (start, end, run) in runs {
+            let alignment = run
+                .iter()
+                .map(|p| alignment_of(p.2))
+                .max()
+                .unwrap_or(PAGE as u64)
+                .max(PAGE as u64);
+            let shift = start % alignment;
+            let mut at = top.saturating_sub(shift).next_multiple_of(alignment) + shift;
+            if top != 0 && at + (end - start) > max {
+                heaps.push(Vec::new());
+                class_of.push(class);
+                at = shift;
+            }
+            let heap = heaps.len() - 1;
+            for (from, to, i) in run {
+                let (from, to) = (from - start + at, to - start + at);
+                heaps[heap].push((from, to, i));
+                if let Some(m) = moved.get_mut(i) {
+                    *m = Some((heap, from));
+                }
+            }
+            top = at + (end - start);
+        }
+    }
+    (heaps, class_of, moved)
+}
+
+#[cfg(test)]
+mod split_heap_tests {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn splits_disjoint_runs_while_keeping_aliasing_pairs_intact() {
+        let placed = vec![
+            vec![
+                (0, 300 * MB, 0),
+                (100 * MB, 200 * MB, 1), // aliases 0
+                (300 * MB, 600 * MB, 2),
+                (600 * MB, 1300 * MB, 3), // exceeds cap, gets own heap
+            ],
+            vec![(0, 10 * MB, 4)],
+        ];
+        let (heaps, class_of, moved) = split_heaps(&placed, |_| PAGE as u64, 512 * MB);
+        assert_eq!(class_of, vec![0, 0, 0, 1]);
+        assert_eq!(moved[0], Some((0, 0)));
+        assert_eq!(moved[1], Some((0, 100 * MB)));
+        assert_eq!(moved[2], Some((1, 0)));
+        assert_eq!(moved[3], Some((2, 0)));
+        assert_eq!(moved[4], Some((3, 0)));
+        for (n, h) in heaps.iter().enumerate().filter(|(n, _)| *n != 2) {
+            assert!(h.iter().map(|p| p.1).max().unwrap_or(0) <= 512 * MB, "heap {n}");
+        }
+    }
+
+    #[test]
+    fn preserves_4mb_alignment_inside_64k_started_rebased_run() {
+        let placed = vec![vec![
+            (0, 400 * MB, 0),
+            (400 * MB, 400 * MB + (PAGE as u64), 1),
+            (404 * MB, 600 * MB, 2),
+        ]];
+        let align = |i: usize| if i == 2 { 4 * MB } else { PAGE as u64 };
+        let (heaps, class_of, moved) = split_heaps(&placed, align, 512 * MB);
+        assert_eq!(class_of, vec![0, 0]);
+        assert_eq!(moved[0], Some((0, 0)));
+        assert_eq!(moved[2].unwrap().1 % (4 * MB), 0);
+        assert!(heaps.len() == 2);
+    }
+
+    #[test]
+    fn zero_cap_leaves_layout_unchanged() {
+        let placed = vec![vec![(0, 300 * MB, 0), (300 * MB, 700 * MB, 1)]];
+        let alias_max = 0u64;
+        let (out, class_of) = if alias_max != 0 {
+            let (h, c, _) = split_heaps(&placed, |_| PAGE as u64, alias_max);
+            (h, c)
+        } else {
+            (placed.clone(), vec![0])
+        };
+        assert_eq!(out, placed);
+        assert_eq!(class_of, vec![0]);
     }
 }

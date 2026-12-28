@@ -5433,6 +5433,8 @@ pub(crate) struct HostList {
     /// What depth/twin copies made equal on this list when `gpu_work` is
     /// GPU_TWIN_SYNCED (tracks up to 8 concurrent pairs under `LARP_TWIN_VERSIONING`).
     synced_twin: Mutex<TwinSyncTracker>,
+    /// Pending HUD-less copy id recorded before the interface composite (`crate::hudless`).
+    hudless: std::sync::atomic::AtomicU64,
     /// Title barriers can be replayed on a submission prelude when the
     /// list only records barriers and no depth-twin work or other commands.
     barrier_batches: Mutex<Vec<crate::barriers::Batch>>,
@@ -13797,6 +13799,7 @@ impl Host {
                 compute_run: std::sync::atomic::AtomicU32::new(0),
                 gpu_work: std::sync::atomic::AtomicU8::new(GPU_EMPTY),
                 synced_twin: Mutex::new(TwinSyncTracker::default()),
+                hudless: std::sync::atomic::AtomicU64::new(0),
                 barrier_batches: Mutex::default(),
                 has_pending_barriers: std::sync::atomic::AtomicBool::new(false),
                 pending_barriers: Mutex::default(),
@@ -17704,7 +17707,9 @@ impl Host {
             // Its deferred work and the value-write group still count.
             if !send_title_list {
                 crate::allocators::skipped();
+                crate::hudless::cancel(list.take_hudless());
             } else {
+                crate::hudless::submitted(list.take_hudless());
                 #[cfg(feature = "diagnostics")]
                 if list.untouched() {
                     crate::allocators::sent_untouched();
@@ -18615,6 +18620,7 @@ impl Host {
 impl Drop for HostList {
     fn drop(&mut self) {
         self.finish_pending_close();
+        crate::hudless::cancel(self.take_hudless());
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
         return_card_constants(&self.record);
@@ -19091,6 +19097,7 @@ impl HostList {
         }
         self.indirect_epoch.store(0, Ordering::Relaxed);
         self.compute_run.store(0, Ordering::Relaxed);
+        crate::hudless::cancel(self.take_hudless());
         clear_deferred(&self.record, &self.held_lately);
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
@@ -19510,6 +19517,21 @@ impl HostList {
     #[inline]
     pub(crate) fn mark_work(&self) {
         self.note_gpu_work();
+    }
+
+    #[inline]
+    pub(crate) fn hudless(&self) -> u64 {
+        self.hudless.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub(crate) fn mark_hudless(&self, id: u64) {
+        self.hudless.store(id, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn take_hudless(&self) -> u64 {
+        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     /// A texture of the layer's own (`crate::resource::HostTexture::rest`)
@@ -23346,6 +23368,7 @@ impl Host {
         crate::framewarp::trim_disabled();
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+        crate::antilag::frame_rendered();
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
             crate::frame::hold_to_vblanks(None);

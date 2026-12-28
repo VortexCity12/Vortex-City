@@ -90,17 +90,34 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
-/// Opt-in CPU-mapped card memory (`LARP_HEAP_DIRECT=1|on|true|auto`;
-/// adapted from VGLALALA/vodka-rdna#79, @ddxsuperman). Defaults off: with
-/// every decision under the feed's lock, the queued sharded path measured
-/// higher mean/1%-low FPS and lower P95/P99 latency on 6C/12T CPU-bound city
-/// runs, and the sharded writes in place ([`sharded`]) are not scored yet.
-/// Read once.
+/// CPU-mapped card memory (`LARP_HEAP_DIRECT`; adapted from VGLALALA/vodka-rdna#79,
+/// @ddxsuperman). Defaults ON on native Radeon adapters (`HostPolicy::direct_fed_heap`)
+/// and OFF elsewhere (opt out with `LARP_HEAP_DIRECT=0`/`off`, opt in with `=1`/`on`/`auto`).
+/// Never latches before a host device is selected unless explicitly overridden.
 pub(crate) fn wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::var("LARP_HEAP_DIRECT").ok().as_deref()))
+    static EXPLICIT: OnceLock<Option<bool>> = OnceLock::new();
+    let explicit = *EXPLICIT.get_or_init(|| match std::env::var("LARP_HEAP_DIRECT").ok().as_deref().map(str::trim) {
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") => Some(false),
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes" | "auto") => Some(true),
+        _ => None,
+    });
+    if let Some(on) = explicit {
+        return on;
+    }
+    if !crate::vendor::selected() {
+        return false;
+    }
+    let on = crate::vendor::policy().direct_fed_heap;
+    if on {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            tracing::info!("fed heap direct GPU_UPLOAD writes requested by policy (LARP_HEAP_DIRECT; active when ReBAR / GPU_UPLOAD is available)");
+        });
+    }
+    on
 }
 
+#[cfg(test)]
 fn requested(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         let v = v.trim();
