@@ -315,6 +315,15 @@ export function resolveEffectiveTokens(theme: Theme): Record<string, string> {
   return resolved
 }
 
+function relativeLuminance(hex: string): number {
+  const clean = hex.replace('#', '')
+  const channels = [0, 2, 4].map(offset => {
+    const c = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+}
+
 export function contrastInkForHex(hex: string): string {
   const clean = hex.replace('#', '')
   const r = Number.parseInt(clean.slice(0, 2), 16)
@@ -329,6 +338,13 @@ export function applyThemeToDocument(theme: Theme): void {
   const active = detectActivePreset(theme)
   root.dataset.theme = active
   const resolved = resolveEffectiveTokens(theme)
+  const isLight = relativeLuminance(resolved.bg) > 0.45
+  root.dataset.scheme = isLight ? 'light' : 'dark'
+  if (theme.colors.accent && isValidHex(theme.colors.accent)) {
+    root.dataset.customAccent = '1'
+  } else {
+    delete root.dataset.customAccent
+  }
   for (const { key } of THEME_TOKENS) {
     const custom = theme.colors[key]
     if (custom && isValidHex(custom)) {
@@ -338,6 +354,11 @@ export function applyThemeToDocument(theme: Theme): void {
     } else {
       root.style.removeProperty('--' + key)
     }
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('vc-theme-change', {
+      detail: { preset: active, scheme: isLight ? 'light' : 'dark', tokens: resolved },
+    }))
   }
 }
 

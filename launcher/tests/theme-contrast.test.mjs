@@ -132,3 +132,12 @@ test('theme readout sees the new pressed chip on each transition to and from Cus
   app.updatePaletteTrigger()
   assert.deepEqual(captions, ['Custom', 'vice'])
 })
+
+test('Vortex-City shell layout stays active across every palette preset', () => {
+  const orion = css('orion.css')
+  assert.doesNotMatch(orion, /:not\(\[data-theme="ember"\]\)/)
+  for (const selector of ['.app-frame', '.vc-home', '.orion-scene', '.top', '.actionbar']) {
+    const gated = new RegExp(`\\[data-theme="ember"\\][^\\n{]*\\${selector}\\b`)
+    assert.doesNotMatch(orion, gated, `selector ${selector} must not be gated to ember only`)
+  }
+})

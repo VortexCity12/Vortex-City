@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 - Universal Vortex-City shell & palette-reactive skyline across all themes
+
+- **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `25904` programs, `SHADER_PACK_SHA256` unchanged).
+- **Fixed palette switching reverting to the legacy launcher:** All Vortex-City shell rules (floating top capsule, Home Hero Dashboard, WebGL skyline backdrop, asymmetric bottom dock, rounded glass cards, and controls) now apply to every palette preset (`Vortex-City`, `Obsidian`, `Paper`, `Vice`, `Ocean`, `Leonida`, legacy `Zinc`/`Chalk`/`Ink`, and custom Palette Studio overrides) via derived `color-mix()` theme tokens instead of being gated to `data-theme="ember"`.
+- **Palette-reactive WebGL skyline & vortex backdrop:** The procedural skyline, atmospheric vortex, highway light trails, and bay reflections now update live on `vc-theme-change` from the active palette tokens while preserving the exact default royal-purple & amber-gold look on `Vortex-City`.
+- **Light-mode frosted glass tuning:** Added light-scheme sky, tower silhouettes, and higher-opacity frosted ivory glass surfaces so light palettes like `Paper` and `Chalk` keep crisp ink readability across every tab.
+
 ## 1.4.0 - AMD Radeon performance suite & verified GitHub self-updater
 
 - **No shader rebuilds:** Keep your existing shader and pipeline cache (`shader-key` manifest `50b0c247e2849ec4`, `25904` programs, `SHADER_PACK_SHA256` unchanged). All 11 new switches are registered in `RUNTIME_ONLY`.
